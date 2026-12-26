@@ -1,0 +1,43 @@
+name: rattle-bootstrap
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo fallocate -l 16G /swap-rattle
+          sudo chmod 600 /swap-rattle
+          sudo mkswap /swap-rattle
+          sudo swapon /swap-rattle
+          free -h
+          df -h /
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          cd antt && rustup target add x86_64-unknown-linux-musl
+      - name: Bootstrap
+        working-directory: rattle
+        run: |
+          set -o pipefail
+          (while true; do date; free -m; df -h /; sleep 120; done) > ../resources.log &
+          timeout 320m ./bootstrap.sh 2>&1 | tee ../bootstrap.log
+      - name: Save logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            bootstrap.log
+            resources.log
+      - name: Save compiler
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattle-linux
+          path: rattle/build/rattle
