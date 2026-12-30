@@ -68,11 +68,12 @@ jobs:
           $signaturePattern = '(?m)^fn\s+linker_build_id\s*\(\s*\)\s*->\s*Result\s*<\s*String\s*,\s*String\s*>\s*\{'
           $signatureMatches = [regex]::Matches($artifactSource, $signaturePattern)
           Write-Host "artifact.rs bytes=$($artifactSource.Length); linker_build_id signature matches=$($signatureMatches.Count)"
-          if ($signatureMatches.Count -ne 1) {
+          if ($signatureMatches.Count -lt 1) {
             $near = @($artifactSource -split "`n" | Select-String -Pattern "linker_build_id|build_stamp" | Select-Object -First 12)
             $near | ForEach-Object { Write-Host "SOURCE-DIAG $($_.LineNumber): $($_.Line)" }
-            throw "Expected exactly one linker_build_id function; found $($signatureMatches.Count)."
+            throw "Could not find the production linker_build_id function."
           }
+          Write-Host "Applying compatibility to the first (production) definition; later test-only definitions remain untouched."
           $replacement = "#[cfg(not(windows))]" + [Environment]::NewLine + "fn linker_build_id() -> Result<String, String> {"
           $artifactSource = [regex]::Replace($artifactSource, $signaturePattern, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $replacement }, 1)
           $marker = "/// The GNU build id of a 64-bit little-endian ELF file"
