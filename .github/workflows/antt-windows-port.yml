@@ -66,7 +66,7 @@ jobs:
           $artifactPath = Join-Path $source "antt\crates\antt-elab\src\artifact.rs"
           $artifactSource = [System.IO.File]::ReadAllText($artifactPath)
           $signature = "fn linker_build_id() -> Result<String, String> {"
-          if (($artifactSource.Split($signature).Length - 1) -ne 1) { throw "Expected one linker_build_id function in the source archive." }
+          if (($artifactSource.IndexOf($signature) -lt 0) -or ($artifactSource.IndexOf($signature) -ne $artifactSource.LastIndexOf($signature))) { throw "Expected exactly one linker_build_id function in the source archive." }
           $artifactSource = $artifactSource.Replace($signature, "#[cfg(not(windows))]" + [Environment]::NewLine + $signature)
           $marker = "/// The GNU build id of a 64-bit little-endian ELF file"
           if (!$artifactSource.Contains($marker)) { throw "Could not locate the ELF build-id parser insertion point." }
