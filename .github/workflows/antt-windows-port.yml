@@ -109,7 +109,8 @@ jobs:
           $env:ANTT_CACHE_DIR = Join-Path $env:RUNNER_TEMP "antt-cache"
           New-Item -ItemType Directory -Force -Path $env:ANTT_CACHE_DIR | Out-Null
           Write-Host "Using explicit Windows cache directory: $env:ANTT_CACHE_DIR"
-          $testRoot = "crates\antt\tests"
+          $sourceRoot = Join-Path $env:RUNNER_TEMP "antt-src\antt"
+          $testRoot = Join-Path $sourceRoot "crates\antt\tests"
           # The committed source archive omits the integration-test tree. Restore only the
           # report test and its shared helpers from this exact commit into the temporary CI copy.
           $restoreFiles = @(
