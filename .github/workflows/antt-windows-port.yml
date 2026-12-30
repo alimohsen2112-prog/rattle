@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - windows-port-antt-ci
+      - windows-port-stack-diagnostic
     paths:
       - antt-windows-port-source.zip
       - .github/workflows/antt-windows-port.yml
