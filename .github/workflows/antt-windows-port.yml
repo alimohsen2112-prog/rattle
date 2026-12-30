@@ -109,7 +109,29 @@ jobs:
           $env:ANTT_CACHE_DIR = Join-Path $env:RUNNER_TEMP "antt-cache"
           New-Item -ItemType Directory -Force -Path $env:ANTT_CACHE_DIR | Out-Null
           Write-Host "Using explicit Windows cache directory: $env:ANTT_CACHE_DIR"
-          $testFile = "crates\antt\tests\report.rs"
+          $testRoot = "crates\antt\tests"
+          # The committed source archive omits the integration-test tree. Restore only the
+          # report test and its shared helpers from this exact commit into the temporary CI copy.
+          $restoreFiles = @(
+            @{ Path = "report.rs"; RepoPath = "antt/crates/antt/tests/report.rs" },
+            @{ Path = "common\mod.rs"; RepoPath = "antt/crates/antt/tests/common/mod.rs" },
+            @{ Path = "common\consumer.rs"; RepoPath = "antt/crates/antt/tests/common/consumer.rs" },
+            @{ Path = "common\edited.rs"; RepoPath = "antt/crates/antt/tests/common/edited.rs" },
+            @{ Path = "common\tree.rs"; RepoPath = "antt/crates/antt/tests/common/tree.rs" }
+          )
+          foreach ($file in $restoreFiles) {
+            $destination = Join-Path $testRoot $file.Path
+            if (!(Test-Path -LiteralPath $destination)) {
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+              $testUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/$($file.RepoPath)"
+              Invoke-WebRequest -Uri $testUrl -OutFile $destination
+              if (!(Test-Path -LiteralPath $destination) -or (Get-Item $destination).Length -eq 0) {
+                throw "Could not restore test source from the exact commit: $($file.RepoPath)"
+              }
+              Write-Host "Restored omitted test source from exact commit: $($file.RepoPath)"
+            }
+          }
+          $testFile = Join-Path $testRoot "report.rs"
           $testSource = [System.IO.File]::ReadAllText($testFile)
           $pattern = '(?s)(fn a_report_says_which_block_parameters_a_definition_uses\(\)\s*\{.*?// \(from the cache: no record holds it\)\s*)assert!\(run\("check", &\[\]\)\.status\.success\(\)\);\s*let warm = decl\(&report\(&\[\]\), "step"\);'
           $replacement = '$1    let checked = run("check", &[]);' + [Environment]::NewLine +
