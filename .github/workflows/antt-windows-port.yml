@@ -1,0 +1,119 @@
+name: AnTT Windows port validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - windows-port-antt-ci
+    paths:
+      - antt-windows-port-source.zip
+      - .github/workflows/antt-windows-port.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-and-report-tests:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: 1
+      CARGO_TARGET_DIR: ${{ runner.temp }}/antt-target
+      RUST_BACKTRACE: 1
+    steps:
+      - name: Check runner capacity
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $totalGiB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
+          $freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+          Write-Host "Visible RAM: $totalGiB GiB; free at start: $freeGiB GiB"
+          if ($totalGiB -lt 14) {
+            throw "This validation requires a runner with approximately 16 GB installed RAM (at least 14 GiB visible)."
+          }
+
+      - name: Download the exact source snapshot for this commit
+        shell: pwsh
+        run: |
+          $url = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/antt-windows-port-source.zip"
+          $archive = Join-Path $env:RUNNER_TEMP "antt-windows-port-source.zip"
+          $checksumFile = Join-Path $env:RUNNER_TEMP "antt-windows-port-source.sha256"
+          $source = Join-Path $env:RUNNER_TEMP "antt-src"
+          $checksumUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/antt-windows-port-source.sha256"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumFile
+          $expected = (Get-Content -Raw $checksumFile).Trim().ToLowerInvariant()
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "The source snapshot SHA-256 does not match the committed checksum."
+          }
+          Write-Host "Verified source SHA-256 $actual"
+          if ((Get-Item $archive).Length -lt 1000000) {
+            throw "The source snapshot download is unexpectedly small."
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $source -Force
+          if (!(Test-Path (Join-Path $source "antt\Cargo.toml"))) {
+            throw "The source archive does not contain the expected AnTT workspace."
+          }
+          New-Item -ItemType Directory -Force -Path (Join-Path $source "antt\ci-logs") | Out-Null
+          Write-Host "Source snapshot extracted to $source\antt"
+
+      - name: Install the source-pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-08-15
+          components: rustfmt, clippy
+
+      - name: Build the current AnTT CLI
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP "antt-src\antt")
+          cargo build --locked -p antt --bin antt 2>&1 | Tee-Object -FilePath "ci-logs\build.log"
+          if ($LASTEXITCODE -ne 0) { throw "AnTT CLI build failed with exit code $LASTEXITCODE." }
+          & (Join-Path $env:CARGO_TARGET_DIR "debug\antt.exe") --version 2>&1 | Tee-Object -FilePath "ci-logs\version.log"
+          if ($LASTEXITCODE -ne 0) { throw "The newly built AnTT executable failed --version." }
+          & (Join-Path $env:CARGO_TARGET_DIR "debug\antt.exe") --help 2>&1 | Tee-Object -FilePath "ci-logs\help.log"
+          if ($LASTEXITCODE -ne 0) { throw "The newly built AnTT executable failed --help." }
+
+      - name: Run only the seven outstanding report regressions, serially
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP "antt-src\antt")
+          $tests = @(
+            "a_guess_costs_no_record_and_a_probe_tells_none",
+            "a_report_carries_an_imported_modules_diagnostics",
+            "a_report_carries_the_kernels_view_of_each_declaration",
+            "a_report_says_where_each_module_came_from",
+            "a_report_says_where_the_elaborations_steps_went",
+            "a_report_says_which_block_parameters_a_definition_uses",
+            "a_report_tells_the_dearest_calls_of_tactics"
+          )
+          $results = @()
+          foreach ($testName in $tests) {
+            Write-Host "=== $testName ==="
+            $log = "ci-logs\$testName.log"
+            & cargo test --locked -p antt --test antt_report -- $testName --exact --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $log
+            $code = $LASTEXITCODE
+            $status = if ($code -eq 0) { "PASS" } else { "FAIL" }
+            $results += [pscustomobject]@{ test = $testName; status = $status; exit_code = $code }
+            Write-Host "$status $testName (exit $code)"
+          }
+          $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "ci-logs\report-tests.json"
+          $passed = @($results | Where-Object { $_.exit_code -eq 0 }).Count
+          $failed = @($results | Where-Object { $_.exit_code -ne 0 }).Count
+          "## AnTT Windows report regressions" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Passed: $passed / 7" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Failed: $failed / 7" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          $results | Format-Table | Out-String | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($failed -gt 0) { throw "$failed outstanding report regression(s) failed." }
+
+      - name: Upload executable and complete validation logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: antt-windows-validation-${{ github.sha }}
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/antt-target/debug/antt.exe
+            ${{ runner.temp }}/antt-target/debug/deps/antt_report-*.exe
+            ${{ runner.temp }}/antt-src/antt/ci-logs/**
