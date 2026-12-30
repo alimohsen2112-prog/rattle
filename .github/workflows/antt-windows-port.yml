@@ -66,6 +66,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Windows cache identity compatibility patch did not apply cleanly." }
           git -C (Join-Path $source "antt") apply $compatPatch
           if ($LASTEXITCODE -ne 0) { throw "Failed to apply Windows cache identity compatibility patch." }
+          # Keep this compatibility adaptation separate from the verified original source archive.
           Write-Host "Applied isolated Windows PE/SHA-256 cache identity compatibility patch."
           New-Item -ItemType Directory -Force -Path (Join-Path $source "antt\ci-logs") | Out-Null
           Write-Host "Source snapshot extracted to $source\antt"
