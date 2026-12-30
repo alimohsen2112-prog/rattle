@@ -1,7 +1,7 @@
 diff --git a/crates/antt-elab/src/artifact.rs b/crates/antt-elab/src/artifact.rs
 --- a/crates/antt-elab/src/artifact.rs
 +++ b/crates/antt-elab/src/artifact.rs
-@@ -451,6 +451,7 @@
+@@ -451,7 +451,8 @@
  /// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
  /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
  /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
@@ -10,7 +10,7 @@ diff --git a/crates/antt-elab/src/artifact.rs b/crates/antt-elab/src/artifact.rs
  fn linker_build_id() -> Result<String, String> {
      let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
          format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
-@@ -462,6 +463,25 @@
+@@ -462,6 +463,26 @@
      })
  }
  
