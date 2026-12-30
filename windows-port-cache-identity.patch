@@ -1,0 +1,39 @@
+diff --git a/crates/antt-elab/src/artifact.rs b/crates/antt-elab/src/artifact.rs
+--- a/crates/antt-elab/src/artifact.rs
++++ b/crates/antt-elab/src/artifact.rs
+@@ -451,6 +451,7 @@
+ /// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
+ /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
+ /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
+ /// there is none to read, and what to do about it.
++#[cfg(not(windows))]
+ fn linker_build_id() -> Result<String, String> {
+     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
+         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
+@@ -462,6 +463,25 @@
+     })
+ }
+ 
++/// Windows compatibility: hash the exact running PE executable. The source stamp is joined
++/// with this digest, so only byte-identical builds share cache entries.
++#[cfg(windows)]
++fn linker_build_id() -> Result<String, String> {
++    use std::io::Read;
++    let path = std::env::current_exe()
++        .map_err(|e| format!("cannot locate the running Windows executable: {e}"))?;
++    let mut exe = std::fs::File::open(&path)
++        .map_err(|e| format!("cannot read the running Windows executable {}: {e}", path.display()))?;
++    let mut hash = antt_bytes::hash::Sha256::new();
++    let mut buffer = [0u8; 64 * 1024];
++    loop {
++        let n = exe.read(&mut buffer)
++            .map_err(|e| format!("cannot hash the running Windows executable: {e}"))?;
++        if n == 0 { break; }
++        hash.update(&buffer[..n]);
++    }
++    Ok(format!("pe-sha256-{}", hash.finish().to_hex()))
++}
++
+ /// The GNU build id of a 64-bit little-endian ELF file, in hex; `None` for any other file, for one
+ linked without a build id, and for one whose headers do not hold together. It is the note
+ named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
