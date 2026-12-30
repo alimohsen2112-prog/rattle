@@ -65,9 +65,16 @@ jobs:
           Invoke-WebRequest -Uri $compatUrl -OutFile $compatSource
           $artifactPath = Join-Path $source "antt\crates\antt-elab\src\artifact.rs"
           $artifactSource = [System.IO.File]::ReadAllText($artifactPath)
-          $signature = "fn linker_build_id() -> Result<String, String> {"
-          if (($artifactSource.IndexOf($signature) -lt 0) -or ($artifactSource.IndexOf($signature) -ne $artifactSource.LastIndexOf($signature))) { throw "Expected exactly one linker_build_id function in the source archive." }
-          $artifactSource = $artifactSource.Replace($signature, "#[cfg(not(windows))]" + [Environment]::NewLine + $signature)
+          $signaturePattern = '(?m)^fn\s+linker_build_id\s*\(\s*\)\s*->\s*Result\s*<\s*String\s*,\s*String\s*>\s*\{'
+          $signatureMatches = [regex]::Matches($artifactSource, $signaturePattern)
+          Write-Host "artifact.rs bytes=$($artifactSource.Length); linker_build_id signature matches=$($signatureMatches.Count)"
+          if ($signatureMatches.Count -ne 1) {
+            $near = @($artifactSource -split "`n" | Select-String -Pattern "linker_build_id|build_stamp" | Select-Object -First 12)
+            $near | ForEach-Object { Write-Host "SOURCE-DIAG $($_.LineNumber): $($_.Line)" }
+            throw "Expected exactly one linker_build_id function; found $($signatureMatches.Count)."
+          }
+          $replacement = "#[cfg(not(windows))]" + [Environment]::NewLine + "fn linker_build_id() -> Result<String, String> {"
+          $artifactSource = [regex]::Replace($artifactSource, $signaturePattern, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $replacement }, 1)
           $marker = "/// The GNU build id of a 64-bit little-endian ELF file"
           if (!$artifactSource.Contains($marker)) { throw "Could not locate the ELF build-id parser insertion point." }
           $compatCode = [System.IO.File]::ReadAllText($compatSource)
