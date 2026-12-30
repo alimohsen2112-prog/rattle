@@ -1374,8 +1374,13 @@ fn a_report_says_which_block_parameters_a_definition_uses() {
     );
     assert!(decl(&cold, "ℕ").get("block_parameters").is_none());
     // (from the cache: no record holds it)
-    assert!(run("check", &[]).status.success());
-    let warm = decl(&report(&[]), "step");
+    let checked = run("check", &[]);
+    eprintln!("CACHE-DIAG check status={:?} stdout={} stderr={}", checked.status, String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
+    assert!(checked.status.success());
+    let warm_output = run("report", &[]);
+    eprintln!("CACHE-DIAG warm report status={:?} stdout={} stderr={}", warm_output.status, String::from_utf8_lossy(&warm_output.stdout), String::from_utf8_lossy(&warm_output.stderr));
+    let warm: serde_json::Value = serde_json::from_slice(&warm_output.stdout).expect("warm report JSON");
+    let warm = decl(&warm, "step");
     assert_eq!(warm["reused"], true, "{warm}");
     assert!(warm.get("block_parameters").is_none(), "{warm}");
     let _ = std::fs::remove_dir_all(&dir);
