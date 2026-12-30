@@ -59,6 +59,14 @@ jobs:
           if (!(Test-Path (Join-Path $source "antt\Cargo.toml"))) {
             throw "The source archive does not contain the expected AnTT workspace."
           }
+          $compatPatch = Join-Path $env:RUNNER_TEMP "windows-port-cache-identity.patch"
+          $patchUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/windows-port-cache-identity.patch"
+          Invoke-WebRequest -Uri $patchUrl -OutFile $compatPatch
+          git -C (Join-Path $source "antt") apply --check $compatPatch
+          if ($LASTEXITCODE -ne 0) { throw "Windows cache identity compatibility patch did not apply cleanly." }
+          git -C (Join-Path $source "antt") apply $compatPatch
+          if ($LASTEXITCODE -ne 0) { throw "Failed to apply Windows cache identity compatibility patch." }
+          Write-Host "Applied isolated Windows PE/SHA-256 cache identity compatibility patch."
           New-Item -ItemType Directory -Force -Path (Join-Path $source "antt\ci-logs") | Out-Null
           Write-Host "Source snapshot extracted to $source\antt"
 
