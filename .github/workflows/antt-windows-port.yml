@@ -94,14 +94,14 @@ jobs:
           Set-Location (Join-Path $env:RUNNER_TEMP "antt-src\antt")
           $testFile = "crates\antt\tests\report.rs"
           $testSource = [System.IO.File]::ReadAllText($testFile)
-          $pattern = '(?s)(fn a_report_says_which_block_parameters_a_definition_uses\(\)\s*\{.*?// \(from the cache: no record holds it\)\s*)assert!\(run\("check", &\[\]\)\)\.status\.success\(\);\s*let warm = decl\(&report\(&\[\]\), "step"\);'
+          $pattern = '(?s)(fn a_report_says_which_block_parameters_a_definition_uses\(\)\s*\{.*?// \(from the cache: no record holds it\)\s*)assert!\(run\("check", &\[\]\)\.status\.success\(\)\);\s*let warm = decl\(&report\(&\[\]\), "step"\);'
           $replacement = '$1    let checked = run("check", &[]);' + [Environment]::NewLine +
             '    eprintln!("CACHE-DIAG check status={:?} stdout={} stderr={}", checked.status, String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));' + [Environment]::NewLine +
             '    assert!(checked.status.success());' + [Environment]::NewLine +
             '    let warm_doc = report(&[]);' + [Environment]::NewLine +
             '    eprintln!("CACHE-DIAG warm report: {}", warm_doc);' + [Environment]::NewLine +
             '    let warm = decl(&warm_doc, "step");'
-          $updated = [regex]::Replace($testSource, $pattern, $replacement, 1)
+          $updated = ([regex]::new($pattern)).Replace($testSource, $replacement, 1)
           if ($updated -eq $testSource) { throw "Targeted cache test insertion point not found." }
           [System.IO.File]::WriteAllText($testFile, $updated, [System.Text.UTF8Encoding]::new($false))
           $tests = @(
