@@ -59,15 +59,21 @@ jobs:
           if (!(Test-Path (Join-Path $source "antt\Cargo.toml"))) {
             throw "The source archive does not contain the expected AnTT workspace."
           }
-          $compatPatch = Join-Path $env:RUNNER_TEMP "windows-port-cache-identity.patch"
-          $patchUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/windows-port-cache-identity.patch"
-          Invoke-WebRequest -Uri $patchUrl -OutFile $compatPatch
-          git -C (Join-Path $source "antt") apply --check $compatPatch
-          if ($LASTEXITCODE -ne 0) { throw "Windows cache identity compatibility patch did not apply cleanly." }
-          git -C (Join-Path $source "antt") apply $compatPatch
-          if ($LASTEXITCODE -ne 0) { throw "Failed to apply Windows cache identity compatibility patch." }
-          # Keep this compatibility adaptation separate from the verified original source archive.
-          Write-Host "Applied isolated Windows PE/SHA-256 cache identity compatibility patch."
+          # Keep the Windows adaptation separate from the verified original source archive.
+          $compatSource = Join-Path $env:RUNNER_TEMP "windows-port-cache-identity.rs"
+          $compatUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/windows-port-cache-identity.rs"
+          Invoke-WebRequest -Uri $compatUrl -OutFile $compatSource
+          $artifactPath = Join-Path $source "antt\crates\antt-elab\src\artifact.rs"
+          $artifactSource = [System.IO.File]::ReadAllText($artifactPath)
+          $signature = "fn linker_build_id() -> Result<String, String> {"
+          if (($artifactSource.Split($signature).Length - 1) -ne 1) { throw "Expected one linker_build_id function in the source archive." }
+          $artifactSource = $artifactSource.Replace($signature, "#[cfg(not(windows))]" + [Environment]::NewLine + $signature)
+          $marker = "/// The GNU build id of a 64-bit little-endian ELF file"
+          if (!$artifactSource.Contains($marker)) { throw "Could not locate the ELF build-id parser insertion point." }
+          $compatCode = [System.IO.File]::ReadAllText($compatSource)
+          $artifactSource = $artifactSource.Replace($marker, $compatCode + [Environment]::NewLine + $marker)
+          [System.IO.File]::WriteAllText($artifactPath, $artifactSource, [System.Text.UTF8Encoding]::new($false))
+          Write-Host "Applied isolated Windows PE/SHA-256 cache identity compatibility layer."
           New-Item -ItemType Directory -Force -Path (Join-Path $source "antt\ci-logs") | Out-Null
           Write-Host "Source snapshot extracted to $source\antt"
 
