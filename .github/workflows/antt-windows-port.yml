@@ -20,6 +20,8 @@ jobs:
       CARGO_BUILD_JOBS: 1
       CARGO_TARGET_DIR: ${{ github.workspace }}/antt-target
       RUST_BACKTRACE: 1
+      # Diagnostic: Windows' default main-thread stack may be too small for AnTT startup.
+      RUSTFLAGS: "-C link-arg=/STACK:16777216"
     steps:
       - name: Check runner capacity
         shell: pwsh
@@ -114,6 +116,6 @@ jobs:
           name: antt-windows-validation-${{ github.sha }}
           if-no-files-found: warn
           path: |
-            ${{ runner.temp }}/antt-target/debug/antt.exe
-            ${{ runner.temp }}/antt-target/debug/deps/antt_report-*.exe
+            ${{ github.workspace }}/antt-target/debug/antt.exe
+            ${{ github.workspace }}/antt-target/debug/deps/antt_report-*.exe
             ${{ runner.temp }}/antt-src/antt/ci-logs/**
