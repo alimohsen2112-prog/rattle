@@ -98,6 +98,9 @@ jobs:
         shell: pwsh
         run: |
           Set-Location (Join-Path $env:RUNNER_TEMP "antt-src\antt")
+          $env:ANTT_CACHE_DIR = Join-Path $env:RUNNER_TEMP "antt-cache"
+          New-Item -ItemType Directory -Force -Path $env:ANTT_CACHE_DIR | Out-Null
+          Write-Host "Using explicit Windows cache directory: $env:ANTT_CACHE_DIR"
           $testFile = "crates\antt\tests\report.rs"
           $testSource = [System.IO.File]::ReadAllText($testFile)
           $pattern = '(?s)(fn a_report_says_which_block_parameters_a_definition_uses\(\)\s*\{.*?// \(from the cache: no record holds it\)\s*)assert!\(run\("check", &\[\]\)\.status\.success\(\)\);\s*let warm = decl\(&report\(&\[\]\), "step"\);'
