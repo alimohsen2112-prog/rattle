@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 180
     env:
       CARGO_BUILD_JOBS: 1
-      CARGO_TARGET_DIR: ${{ runner.temp }}/antt-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/antt-target
       RUST_BACKTRACE: 1
     steps:
       - name: Check runner capacity
