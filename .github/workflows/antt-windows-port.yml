@@ -86,17 +86,17 @@ jobs:
           $testFile = "crates\antt\tests\report.rs"
           $testSource = [System.IO.File]::ReadAllText($testFile)
           $old = @'
-    assert!(run("check", &[]).status.success());
-    let warm = decl(&report(&[]), "step");
+              assert!(run("check", &[]).status.success());
+              let warm = decl(&report(&[]), "step");
 '@
           $new = @'
-    let checked = run("check", &[]);
-    eprintln!("CACHE-DIAG check status={:?} stdout={} stderr={}", checked.status, String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
-    assert!(checked.status.success());
-    let warm_output = run("report", &[]);
-    eprintln!("CACHE-DIAG warm report status={:?} stdout={} stderr={}", warm_output.status, String::from_utf8_lossy(&warm_output.stdout), String::from_utf8_lossy(&warm_output.stderr));
-    let warm_doc: serde_json::Value = serde_json::from_slice(&warm_output.stdout).expect("warm report JSON");
-    let warm = decl(&warm_doc, "step");
+              let checked = run("check", &[]);
+              eprintln!("CACHE-DIAG check status={:?} stdout={} stderr={}", checked.status, String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
+              assert!(checked.status.success());
+              let warm_output = run("report", &[]);
+              eprintln!("CACHE-DIAG warm report status={:?} stdout={} stderr={}", warm_output.status, String::from_utf8_lossy(&warm_output.stdout), String::from_utf8_lossy(&warm_output.stderr));
+              let warm_doc: serde_json::Value = serde_json::from_slice(&warm_output.stdout).expect("warm report JSON");
+              let warm = decl(&warm_doc, "step");
 '@
           if (!$testSource.Contains($old)) { throw "Cache diagnostic insertion point not found." }
           [System.IO.File]::WriteAllText($testFile, $testSource.Replace($old, $new), [System.Text.UTF8Encoding]::new($false))
