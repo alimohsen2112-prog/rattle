@@ -21,26 +21,57 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/antt-target
       RUST_BACKTRACE: 1
     steps:
-      - name: Checkout the exact source commit
+      - name: Checkout exact source commit with Windows-safe sparse path
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+          sparse-checkout: |
+            /antt/
+            !/antt/crates/antt-refiner/src/con.rs
+          sparse-checkout-cone-mode: false
 
-      - name: Verify source identity and runner capacity
+      - name: Verify source identity and materialize reserved filename safely
         shell: pwsh
         run: |
-          $actualCommit = (git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim()
+          $workspace = $env:GITHUB_WORKSPACE
+          $actualCommit = (git -C $workspace rev-parse HEAD).Trim()
           if ($actualCommit -ne $env:GITHUB_SHA) {
             throw "Checkout commit $actualCommit does not match workflow commit $env:GITHUB_SHA."
           }
-          $source = Join-Path $env:GITHUB_WORKSPACE "antt"
+          $source = Join-Path $workspace "antt"
           if (!(Test-Path (Join-Path $source "Cargo.toml")) -or !(Test-Path (Join-Path $source "Cargo.lock"))) {
             throw "The exact checkout does not contain the AnTT workspace and lockfile."
           }
+
+          # CON is a reserved Windows device name. Preserve the exact tracked source bytes,
+          # but materialize the module under a Windows-safe filename in the temporary build tree.
+          $refiner = Join-Path $source "crates\antt-refiner\src"
+          $moduleFile = Join-Path $refiner "con.rs"
+          $safeModuleFile = Join-Path $refiner "con_windows.rs"
+          $libFile = Join-Path $refiner "lib.rs"
+          $trackedPath = "antt/crates/antt-refiner/src/con.rs"
+          $expectedBlob = (git -C $workspace rev-parse ($env:GITHUB_SHA + ":" + $trackedPath)).Trim()
+          $rawUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/$trackedPath"
+          Invoke-WebRequest -Uri $rawUrl -OutFile $safeModuleFile
+          $actualBlob = (git -C $workspace hash-object $safeModuleFile).Trim()
+          if ($actualBlob -ne $expectedBlob) {
+            throw "Windows-safe module copy does not match the exact committed Git blob."
+          }
+          if (Test-Path $moduleFile) {
+            throw "Reserved source path unexpectedly exists after sparse checkout."
+          }
+          $libContent = [System.IO.File]::ReadAllText($libFile)
+          if (($libContent | Select-String -Pattern '(?m)^mod con;$' -AllMatches).Matches.Count -ne 1) {
+            throw "Expected exactly one private con module declaration."
+          }
+          $replacement = '#[path = "con_windows.rs"]' + [Environment]::NewLine + 'mod con;'
+          $libContent = $libContent.Replace("mod con;", $replacement)
+          [System.IO.File]::WriteAllText($libFile, $libContent, [System.Text.UTF8Encoding]::new($false))
           New-Item -ItemType Directory -Force -Path (Join-Path $source "ci-logs") | Out-Null
-          Write-Host "Verified exact AnTT source commit $actualCommit"
+          Write-Host "Verified exact source commit $actualCommit and reserved-name blob $actualBlob."
+
           $os = Get-CimInstance Win32_OperatingSystem
           $totalGiB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
           $freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
