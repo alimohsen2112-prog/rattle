@@ -21,6 +21,7 @@ jobs:
           unzip -q source.zip -d source
       - name: Install pinned Rust
         run: rustup toolchain install nightly-2026-08-15 --profile minimal
+      # Source declarations are explicitly typed as *mut libc::c_void in the committed AnTT files.
       - name: Overlay committed AnTT Linux source corrections
         working-directory: ${{ runner.temp }}/source/antt
         env:
