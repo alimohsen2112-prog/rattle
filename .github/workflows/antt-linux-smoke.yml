@@ -39,7 +39,7 @@ jobs:
           }
           for name, expected in checks.items():
               text = Path(name).read_text()
-              fixed = text.count("libc::madvise(from.cast(), whole.len(), how)")
+              fixed = text.count("libc::madvise(from.cast::<libc::c_void>(), whole.len(), how)")
               broken = text.count("libc::madvise(from, whole.len(), how)")
               if fixed != expected or broken:
                   raise SystemExit(f"{name}: expected {expected} committed fix(es), found fixed={fixed}, uncorrected={broken}")
