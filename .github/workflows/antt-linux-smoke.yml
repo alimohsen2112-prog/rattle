@@ -22,34 +22,34 @@ jobs:
       - name: Install pinned Rust
         run: rustup toolchain install nightly-2026-08-15 --profile minimal
       # Source declarations are explicitly typed as *mut libc::c_void in the committed AnTT files.
-      - name: Verify pinned archive source API and pointer types
+      - name: Apply minimal Linux madvise pointer casts to pinned archive
         working-directory: ${{ runner.temp }}/source/antt
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          checks = {
-              "crates/antt-values/src/raw.rs": {
-                  "typed": "let from: *mut u8 = all.start.with_addr(whole.start).cast_mut().cast();",
-                  "call": "libc::madvise(from, whole.len(), how)",
-              },
-              "kernels/judge/src/raw.rs": {
-                  "typed": "let from: *mut u8 = all.start.with_addr(whole.start).cast_mut().cast();",
-                  "call": "libc::madvise(from, whole.len(), how)",
-              },
-          }
-          for name, expected in checks.items():
-              text = Path(name).read_text()
-              for key, needle in expected.items():
-                  count = text.count(needle)
-                  if count != 1:
-                      raise SystemExit(f"{name}: expected one {key} marker, found {count}")
-              print(f"Verified pinned archive pointer typing: {name}")
+          files = (
+              "crates/antt-values/src/raw.rs",
+              "kernels/judge/src/raw.rs",
+          )
+          old = "libc::madvise(from, whole.len(), how)"
+          new = "libc::madvise(from.cast::<libc::c_void>(), whole.len(), how)"
+          typed = "let from: *mut u8 = all.start.with_addr(whole.start).cast_mut().cast();"
+          for name in files:
+              path = Path(name)
+              source = path.read_text()
+              if source.count(typed) != 1 or source.count(old) != 1:
+                  raise SystemExit(f"{name}: pinned archive shape mismatch; refusing broad replacement")
+              source = source.replace(old, new)
+              path.write_text(source)
+              if source.count(new) != 1:
+                  raise SystemExit(f"{name}: explicit libc::c_void cast was not applied exactly once")
+              print(f"Applied minimal madvise pointer cast: {name}")
           judge_raw = Path("kernels/judge/src/raw.rs").read_text()
           for method in ("pub fn len(self) -> usize", "pub fn slice(", "pub fn range("):
               if method not in judge_raw:
                   raise SystemExit(f"pinned archive Room API mismatch: missing {method}")
-          print("Verified pinned archive Room len/slice/range API; no cross-revision source overlay")
+          print("Preserved pinned archive Room API; no cross-revision source overlay")
           PY
       - name: Build Linux CLI
         working-directory: ${{ runner.temp }}/source/antt
