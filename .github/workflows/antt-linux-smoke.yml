@@ -1,0 +1,37 @@
+name: AnTT Linux portable smoke
+on:
+  push:
+    branches: [linux-antt-port-smoke]
+    paths: [.github/workflows/antt-linux-smoke.yml]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 1
+    steps:
+      - name: Obtain pinned source archive
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o source.zip https://raw.githubusercontent.com/alimohsen2112-prog/rattle/ef0b9bf9a8777728f80048b160a4596d23c73e6f/antt-windows-port-source.zip
+          echo '13b99dd3b31cff77c1a5762df1b82be3c32f6a961fb432a15ea9520ef52f0dae  source.zip' | sha256sum --check
+          unzip -q source.zip -d source
+      - name: Install pinned Rust
+        run: rustup toolchain install nightly-2026-08-15 --profile minimal
+      - name: Build Linux CLI
+        working-directory: ${{ runner.temp }}/source/antt
+        run: cargo +nightly-2026-08-15 build --locked -p antt --bin antt -j 1
+      - name: Check independent project
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p smoke/src
+          cp source/antt/docs/primer/src/Toy.antt smoke/src/Toy.antt
+          printf 'mod Toy\n' > smoke/src/Lib.antt
+          printf '%s\n' '{"name":"linux_smoke","mounts":{"std":"../source/antt/lib"}}' > smoke/antt-project.json
+          cd smoke
+          ../source/antt/target/debug/antt --version
+          ../source/antt/target/debug/antt check --no-cache --memory-limit 768MiB -j 1 src/Toy.antt
