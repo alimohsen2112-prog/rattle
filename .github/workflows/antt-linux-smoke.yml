@@ -49,3 +49,51 @@ jobs:
           cd smoke
           ../source/antt/target/debug/antt --version
           ../source/antt/target/debug/antt check --no-cache --memory-limit 768MiB -j 1 src/Toy.antt
+      - name: Run the 19 portable report regressions on Linux
+        working-directory: ${{ runner.temp }}/source/antt
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_PROFILE_TEST_INCREMENTAL: false
+        run: |
+          set -euo pipefail
+          base='https://raw.githubusercontent.com/alimohsen2112-prog/rattle/ef0b9bf9a8777728f80048b160a4596d23c73e6f/antt/crates/antt/tests'
+          for file in report.rs common/mod.rs common/consumer.rs common/edited.rs common/tree.rs; do
+            dest="crates/antt/tests/$file"
+            if [ ! -f "$dest" ]; then
+              mkdir -p "$(dirname "$dest")"
+              curl --fail --location --retry 3 "$base/$file" -o "$dest"
+            fi
+          done
+          tests=(
+            report_goldens
+            what_a_trial_unfolded_is_spelled_in_the_matter_as_the_help_spells_it
+            allow_holes_exit_status
+            a_contexts_variable_is_named_as_a_text_writes_it
+            report_is_one_json_document
+            step_limit_refuses_the_expensive_declaration_only
+            a_report_carries_each_declarations_peak_store_bytes
+            a_report_carries_the_kernels_view_of_each_declaration
+            a_report_splits_elaboration_steps_by_phase
+            a_report_says_where_the_elaborations_steps_went
+            a_report_tells_the_dearest_calls_of_tactics
+            a_guess_costs_no_record_and_a_probe_tells_none
+            a_report_gives_the_largest_single_task_beside_the_sums
+            a_report_says_which_block_parameters_a_definition_uses
+            a_report_gives_each_declarations_toil_beside_its_limit
+            a_report_carries_an_imported_modules_diagnostics
+            a_report_says_where_each_module_came_from
+            a_report_of_a_file_that_stops_before_any_declaration_says_so
+            a_twin_goes_by_its_abbrevs_name
+          )
+          passed=0
+          failed=0
+          for test in "${tests[@]}"; do
+            echo "=== $test ==="
+            if cargo +nightly-2026-08-15 test --locked -j 1 -p antt --test antt_report -- "$test" --exact --nocapture --test-threads=1; then
+              passed=$((passed+1))
+            else
+              failed=$((failed+1))
+            fi
+          done
+          echo "Report regressions: $passed passed, $failed failed"
+          test "$failed" -eq 0
