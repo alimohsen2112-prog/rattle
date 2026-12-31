@@ -7,6 +7,8 @@ on:
       - windows-port-antt-ci
     paths:
       - antt-windows-port-source.zip
+      - antt/crates/antt-values/src/raw.rs
+      - antt/kernels/judge/src/raw.rs
       - .github/workflows/antt-windows-port.yml
 
 permissions:
@@ -55,6 +57,22 @@ jobs:
           if (!(Test-Path (Join-Path $source "antt\Cargo.toml"))) {
             throw "The source archive does not contain the expected AnTT workspace."
           }
+
+      - name: Overlay committed AnTT source corrections
+        shell: pwsh
+        run: |
+          $base = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/antt"
+          $values = Join-Path $env:RUNNER_TEMP "antt-src\antt\crates\antt-values\src\raw.rs"
+          $judge = Join-Path $env:RUNNER_TEMP "antt-src\antt\kernels\judge\src\raw.rs"
+          Invoke-WebRequest -Uri "$base/crates/antt-values/src/raw.rs" -OutFile $values
+          Invoke-WebRequest -Uri "$base/kernels/judge/src/raw.rs" -OutFile $judge
+          foreach ($file in @($values, $judge)) {
+            $content = Get-Content -Raw $file
+            if (!$content.Contains("let from: *mut libc::c_void = all.start.with_addr(whole.start).cast_mut().cast();")) {
+              throw "Committed pointer type correction missing from $file"
+            }
+          }
+          Write-Host "Overlaid and verified both committed AnTT source corrections."
           New-Item -ItemType Directory -Force -Path (Join-Path $source "antt\ci-logs") | Out-Null
           Write-Host "Source snapshot extracted to $source\antt"
 
