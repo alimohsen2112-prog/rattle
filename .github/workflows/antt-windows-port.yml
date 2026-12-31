@@ -73,7 +73,7 @@ jobs:
             }
           }
           Write-Host "Overlaid and verified both committed AnTT source corrections."
-          New-Item -ItemType Directory -Force -Path (Join-Path $source "antt\ci-logs") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "antt-src\antt\ci-logs") | Out-Null
           Write-Host "Source snapshot extracted to $source\antt"
 
       - name: Install the source-pinned Rust toolchain
