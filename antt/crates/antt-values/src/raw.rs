@@ -360,10 +360,10 @@ fn give_back<T>(among: *const T, pages: Range<usize>) -> bool {
 pub fn commit(words: &[Cell<u64>]) {
     let all = words.as_ptr_range();
     let whole = pages(all.start.addr(), all.end.addr());
-    let from = all.start.with_addr(whole.start).cast_mut().cast();
+    let from: *mut libc::c_void = all.start.with_addr(whole.start).cast_mut().cast();
     if let Some(how) = os::AHEAD {
         // SAFETY: it changes no content.
-        unsafe { libc::madvise(from.cast::<libc::c_void>(), whole.len(), how) };
+        unsafe { libc::madvise(from, whole.len(), how) };
     }
 }
 
