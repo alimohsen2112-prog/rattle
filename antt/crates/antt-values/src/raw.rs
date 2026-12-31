@@ -363,7 +363,7 @@ pub fn commit(words: &[Cell<u64>]) {
     let from = all.start.with_addr(whole.start).cast_mut().cast();
     if let Some(how) = os::AHEAD {
         // SAFETY: it changes no content.
-        unsafe { libc::madvise(from, whole.len(), how) };
+        unsafe { libc::madvise(from.cast(), whole.len(), how) };
     }
 }
 
