@@ -6,9 +6,7 @@ on:
     branches:
       - windows-port-antt-ci
     paths:
-      - antt-windows-port-source.zip
-      - antt/crates/antt-values/src/raw.rs
-      - antt/kernels/judge/src/raw.rs
+      - antt/**
       - .github/workflows/antt-windows-port.yml
 
 permissions:
@@ -23,9 +21,26 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/antt-target
       RUST_BACKTRACE: 1
     steps:
-      - name: Check runner capacity
+      - name: Checkout the exact source commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify source identity and runner capacity
         shell: pwsh
         run: |
+          $actualCommit = (git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim()
+          if ($actualCommit -ne $env:GITHUB_SHA) {
+            throw "Checkout commit $actualCommit does not match workflow commit $env:GITHUB_SHA."
+          }
+          $source = Join-Path $env:GITHUB_WORKSPACE "antt"
+          if (!(Test-Path (Join-Path $source "Cargo.toml")) -or !(Test-Path (Join-Path $source "Cargo.lock"))) {
+            throw "The exact checkout does not contain the AnTT workspace and lockfile."
+          }
+          New-Item -ItemType Directory -Force -Path (Join-Path $source "ci-logs") | Out-Null
+          Write-Host "Verified exact AnTT source commit $actualCommit"
           $os = Get-CimInstance Win32_OperatingSystem
           $totalGiB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
           $freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
@@ -33,59 +48,6 @@ jobs:
           if ($totalGiB -lt 14) {
             throw "This validation requires a runner with approximately 16 GB installed RAM (at least 14 GiB visible)."
           }
-
-      - name: Download the exact source snapshot for this commit
-        shell: pwsh
-        run: |
-          $url = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/antt-windows-port-source.zip"
-          $archive = Join-Path $env:RUNNER_TEMP "antt-windows-port-source.zip"
-          $checksumFile = Join-Path $env:RUNNER_TEMP "antt-windows-port-source.sha256"
-          $source = Join-Path $env:RUNNER_TEMP "antt-src"
-          $checksumUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/antt-windows-port-source.sha256"
-          Invoke-WebRequest -Uri $url -OutFile $archive
-          Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumFile
-          $expected = (Get-Content -Raw $checksumFile).Trim().ToLowerInvariant()
-          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) {
-            throw "The source snapshot SHA-256 does not match the committed checksum."
-          }
-          Write-Host "Verified source SHA-256 $actual"
-          if ((Get-Item $archive).Length -lt 1000000) {
-            throw "The source snapshot download is unexpectedly small."
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath $source -Force
-          if (!(Test-Path (Join-Path $source "antt\Cargo.toml"))) {
-            throw "The source archive does not contain the expected AnTT workspace."
-          }
-
-      - name: Overlay committed AnTT source corrections
-        shell: pwsh
-        run: |
-          $base = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/antt"
-          $values = Join-Path $env:RUNNER_TEMP "antt-src\antt\crates\antt-values\src\raw.rs"
-          $judge = Join-Path $env:RUNNER_TEMP "antt-src\antt\kernels\judge\src\raw.rs"
-          $workspaceManifest = Join-Path $env:RUNNER_TEMP "antt-src\antt\Cargo.toml"
-          $valuesManifest = Join-Path $env:RUNNER_TEMP "antt-src\antt\crates\antt-values\Cargo.toml"
-          Invoke-WebRequest -Uri "$base/crates/antt-values/src/raw.rs" -OutFile $values
-          Invoke-WebRequest -Uri "$base/kernels/judge/src/raw.rs" -OutFile $judge
-          Invoke-WebRequest -Uri "$base/Cargo.toml" -OutFile $workspaceManifest
-          Invoke-WebRequest -Uri "$base/crates/antt-values/Cargo.toml" -OutFile $valuesManifest
-          foreach ($file in @($values, $judge)) {
-            $content = Get-Content -Raw $file
-            if (!$content.Contains("let from: *mut libc::c_void = all.start.with_addr(whole.start).cast_mut().cast();")) {
-              throw "Committed pointer type correction missing from $file"
-            }
-          }
-          if (!(Select-String -Path $workspaceManifest -Pattern '^libc\s*=\s*"0\.2"' -Quiet)) {
-            throw "Committed workspace manifest does not declare the libc dependency."
-          }
-          if (!(Select-String -Path $valuesManifest -Pattern '^libc\.workspace\s*=\s*true' -Quiet)) {
-            throw "Committed antt-values manifest does not inherit libc from the workspace."
-          }
-          Write-Host "Overlaid and verified source corrections and both committed Cargo manifests."
-          Write-Host "Overlaid and verified both committed AnTT source corrections."
-          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "antt-src\antt\ci-logs") | Out-Null
-          Write-Host "Source snapshot extracted to $source\antt"
 
       - name: Install the source-pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -96,7 +58,7 @@ jobs:
       - name: Build the current AnTT CLI
         shell: pwsh
         run: |
-          Set-Location (Join-Path $env:RUNNER_TEMP "antt-src\antt")
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE "antt")
           cargo build --locked -p antt --bin antt 2>&1 | Tee-Object -FilePath "ci-logs\build.log"
           if ($LASTEXITCODE -ne 0) { throw "AnTT CLI build failed with exit code $LASTEXITCODE." }
           & (Join-Path $env:CARGO_TARGET_DIR "debug\antt.exe") --version 2>&1 | Tee-Object -FilePath "ci-logs\version.log"
@@ -107,7 +69,7 @@ jobs:
       - name: Run only the seven outstanding report regressions, serially
         shell: pwsh
         run: |
-          Set-Location (Join-Path $env:RUNNER_TEMP "antt-src\antt")
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE "antt")
           $tests = @(
             "a_guess_costs_no_record_and_a_probe_tells_none",
             "a_report_carries_an_imported_modules_diagnostics",
@@ -143,6 +105,6 @@ jobs:
           name: antt-windows-validation-${{ github.sha }}
           if-no-files-found: warn
           path: |
-            ${{ runner.temp }}/antt-target/debug/antt.exe
-            ${{ runner.temp }}/antt-target/debug/deps/antt_report-*.exe
-            ${{ runner.temp }}/antt-src/antt/ci-logs/**
+            ${{ github.workspace }}/antt-target/debug/antt.exe
+            ${{ github.workspace }}/antt-target/debug/deps/antt_report-*.exe
+            ${{ github.workspace }}/antt/ci-logs/**
