@@ -21,19 +21,29 @@ jobs:
           unzip -q source.zip -d source
       - name: Install pinned Rust
         run: rustup toolchain install nightly-2026-08-15 --profile minimal
-      - name: Correct Linux libc argument type for this build
+      - name: Overlay committed AnTT Linux source corrections
         working-directory: ${{ runner.temp }}/source/antt
+        env:
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_COMMIT: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          base="https://raw.githubusercontent.com/$GH_REPOSITORY/$GH_COMMIT/antt"
+          curl --fail --location --retry 3 "$base/crates/antt-values/src/raw.rs" -o crates/antt-values/src/raw.rs
+          curl --fail --location --retry 3 "$base/kernels/judge/src/raw.rs" -o kernels/judge/src/raw.rs
           python3 - <<'PY'
           from pathlib import Path
-          old = "libc::madvise(from, whole.len(), how)"
-          new = "libc::madvise(from.cast(), whole.len(), how)"
-          for name in ("crates/antt-values/src/raw.rs", "kernels/judge/src/raw.rs"):
-              p = Path(name)
-              text = p.read_text()
-              if text.count(old) != 1:
-                  raise SystemExit("Expected exactly one compiler-reported call in " + name)
-              p.write_text(text.replace(old, new, 1))
+          checks = {
+              "crates/antt-values/src/raw.rs": 1,
+              "kernels/judge/src/raw.rs": 1,
+          }
+          for name, expected in checks.items():
+              text = Path(name).read_text()
+              fixed = text.count("libc::madvise(from.cast(), whole.len(), how)")
+              broken = text.count("libc::madvise(from, whole.len(), how)")
+              if fixed != expected or broken:
+                  raise SystemExit(f"{name}: expected {expected} committed fix(es), found fixed={fixed}, uncorrected={broken}")
+              print(f"Verified committed source correction: {name}")
           PY
       - name: Build Linux CLI
         working-directory: ${{ runner.temp }}/source/antt
