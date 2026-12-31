@@ -367,13 +367,27 @@ impl Lower {
     /// Whether each of `folders` is still the one at its path. A step replaces its folder by a rename ([`put_the_parts`]), and a new folder cannot take the inode of one that is held open, so
     /// one that was replaced and made again is seen. `unheld`: the answer for one that could not be held open.
     pub(crate) fn folders_have_stayed(&self, unheld: bool) -> bool {
+        #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
+        #[cfg(unix)]
         let number = |it: std::fs::Metadata| (it.dev(), it.ino());
+        #[cfg(unix)]
+        let now = |path: &std::path::Path| std::fs::metadata(path).ok().map(number);
+        #[cfg(unix)]
+        let stayed = |open: &std::fs::File, path: &std::path::Path| {
+            open.metadata().is_ok_and(|it| Some(number(it)) == now(path))
+        };
+        #[cfg(windows)]
+        let number = |file: &std::fs::File| antt_process_sys::file_identity(file).ok();
+        #[cfg(windows)]
+        let now = |path: &std::path::Path| {
+            std::fs::File::open(path).ok().and_then(|file| number(&file))
+        };
+        #[cfg(windows)]
+        let stayed = |open: &std::fs::File, path: &std::path::Path| number(open) == now(path);
         (self.all.iter().zip(&*self.folders)).all(|(b, folder)| {
-            let now = || std::fs::metadata(b.dir.join(CARRIED)).ok().map(number);
-            let stayed =
-                |open: &std::fs::File| (open.metadata()).is_ok_and(|it| Some(number(it)) == now());
-            (folder.iter()).all(|it| it.as_ref().map_or(unheld, stayed))
+            let path = b.dir.join(CARRIED);
+            (folder.iter()).all(|it| it.as_ref().map_or(unheld, |open| stayed(open, &path)))
         })
     }
 

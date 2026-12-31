@@ -362,6 +362,16 @@ impl Roots {
 
     /// [`Self::real`], once for each folder. One that is no link lies under its own name in the folder above it.
     fn real_folder(&mut self, folder: &Path) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(real) = self.folders.get(folder) {
+            return real.clone();
+        }
+        #[cfg(windows)]
+        if what_is_at(folder).is_some_and(|it| it.is_dir()) {
+            let real = Self::real(folder);
+            self.folders.insert(folder.to_path_buf(), real.clone());
+            return real;
+        }
         let (mut top, mut below) = (folder, Vec::new());
         while !self.folders.contains_key(top)
             && let Some(above) = top.parent().filter(|it| !it.as_os_str().is_empty())
@@ -1385,7 +1395,7 @@ mod tests {
         ] {
             std::fs::write(dir.join(folder).join(PROJECT_FILE), text).unwrap();
         }
-        std::os::unix::fs::symlink(dir.join("a/src/D"), dir.join("link")).unwrap();
+        crate::test_links::directory(dir.join("a/src/D"), dir.join("link")).unwrap();
         let p = Project::read(&dir.join(PROJECT_FILE)).unwrap();
         let paths: Vec<PathBuf> = [
             "a/src/D/Y.antt",

@@ -16,6 +16,8 @@ mod miri;
 mod tests;
 
 use super::hint;
+#[cfg(windows)]
+use antt_vm::Region;
 #[cfg(miri)]
 use miri::{madvise, mmap, munmap};
 
@@ -46,6 +48,8 @@ pub struct Arena {
     most: usize,
     grows: bool,
     task: u64,
+    #[cfg(windows)]
+    region: Region,
 }
 
 /// The cells of the nodes in from..to. None at or above `clean` has been written.
@@ -56,7 +60,7 @@ pub struct Cells {
     clean: usize,
 }
 
-#[cfg(not(miri))]
+#[cfg(all(not(miri), not(windows)))]
 unsafe extern "C" {
     fn mmap(at: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize;
     fn munmap(at: usize, len: usize) -> i32;
@@ -64,6 +68,7 @@ unsafe extern "C" {
 }
 
 /// Fresh memory at that address, or anywhere if it is 0. It replaces no mapping.
+#[cfg(not(windows))]
 fn map(at: usize, len: usize) -> Option<usize> {
     // read and write; private, anonymous, not reserved
     // SAFETY: the address is a hint, so nothing that is mapped moves.
@@ -77,6 +82,7 @@ fn map(at: usize, len: usize) -> Option<usize> {
 }
 
 /// Asks for large pages past the first 8 MiB.
+#[cfg(not(windows))]
 fn large_pages(a: &Arena) {
     // SAFETY: the range is within the mapping, or empty, and this advice changes no byte.
     unsafe { madvise(a.base + (1 << 23), a.size.saturating_sub(1 << 23), 14) };
@@ -85,22 +91,33 @@ fn large_pages(a: &Arena) {
 /// # Safety
 /// No node of the arena may be read after `reset` or its drop.
 pub unsafe fn reserve(lasting: bool, bytes: usize) -> (Arena, Cells) {
-    let found = hint::places(bytes).find_map(|(at, size)| Some((map(at, size)?, size, at != 0)));
-    let Some((base, size, grows)) = found else {
-        hint::no_room()
+    #[cfg(windows)]
+    let (arena, base, most) = {
+        let mut found = None;
+        for (at, size) in hint::places(bytes) {
+            const MAX_RESERVATION: usize = 1 << 30;
+            let reserve_bytes = bytes.min(MAX_RESERVATION);
+            let Some(region) = Region::reserve(reserve_bytes, (at != 0).then_some(at)) else { continue; };
+            let base = region.base() as usize;
+            let initial = size.min(1 << 21);
+            if (base + reserve_bytes) >> 48 != 0 || !region.commit(0, initial) { drop(region); continue; }
+            let grows = true;
+            let most = reserve_bytes;
+            let arena = Arena { base, next: base, end: base + initial, size: initial, limit: most, most, grows, task: if lasting { 0 } else { TASK }, region };
+            found = Some((arena, base, most));
+            break;
+        }
+        found.unwrap_or_else(|| hint::no_room())
     };
-    let most = if grows { bytes } else { size };
-    let arena = Arena {
-        base,
-        next: base,
-        end: base + size,
-        size,
-        limit: most,
-        most,
-        grows,
-        task: if lasting { 0 } else { TASK },
+    #[cfg(not(windows))]
+    let (arena, base, most) = {
+        let found = hint::places(bytes).find_map(|(at, size)| Some((map(at, size)?, size, at != 0)));
+        let Some((base, size, grows)) = found else { hint::no_room() };
+        let most = if grows { bytes } else { size };
+        let arena = Arena { base, next: base, end: base + size, size, limit: most, most, grows, task: if lasting { 0 } else { TASK } };
+        large_pages(&arena);
+        (arena, base, most)
     };
-    large_pages(&arena);
     (
         arena,
         Cells {
@@ -121,8 +138,12 @@ fn grow(a: &mut Arena, next: usize) {
     let size = (need + need / 4).next_multiple_of(1 << 21).min(a.most);
     // (the tables that go with the nodes have to fit too)
     hint::want_room(size - a.size + if a.task == 0 { size / 4 } else { size });
+    #[cfg(windows)]
+    if !a.region.commit(a.size, size - a.size) { hint::no_room() }
+    #[cfg(not(windows))]
     map(a.base + a.size, size - a.size).unwrap_or_else(|| hint::no_room());
     (a.size, a.end) = (size, a.base + size.min(a.limit));
+    #[cfg(not(windows))]
     large_pages(a);
 }
 
@@ -135,6 +156,7 @@ pub fn make_room(a: &mut Arena, bytes: usize) {
 impl Drop for Arena {
     fn drop(&mut self) {
         // SAFETY: the mapping is this arena's, and `reserve`'s caller reads no node of it from now on.
+        #[cfg(not(windows))]
         unsafe { munmap(self.base, self.size) };
     }
 }
@@ -145,11 +167,18 @@ pub fn reset(a: &mut Arena, c: &mut Cells, bytes: usize) {
     #[cfg(miri)]
     miri::move_away(a, c);
     // SAFETY: the range is within the mapping, and `reserve`'s caller reads no node in it from now on.
-    if a.grows && a.size > KEPT && unsafe { munmap(a.base + KEPT, a.size - KEPT) } == 0 {
-        a.size = KEPT;
-    } else if used(a) > KEPT {
-        // SAFETY: the same.
-        unsafe { madvise(a.base + KEPT, used(a) - KEPT, 4) };
+    #[cfg(windows)]
+    {
+        if a.grows && a.size > KEPT && antt_vm::decommit_at((a.base + KEPT) as *mut u8, a.size - KEPT) { a.size = KEPT; }
+    }
+    #[cfg(not(windows))]
+    {
+        if a.grows && a.size > KEPT && unsafe { munmap(a.base + KEPT, a.size - KEPT) } == 0 {
+            a.size = KEPT;
+        } else if used(a) > KEPT {
+            // SAFETY: the same.
+            unsafe { madvise(a.base + KEPT, used(a) - KEPT, 4) };
+        }
     }
     a.limit = bytes.min(a.most);
     (a.next, a.end, c.from, c.clean) = (a.base, a.base + bytes.min(a.size), a.base, a.base);

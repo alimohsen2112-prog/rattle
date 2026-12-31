@@ -149,3 +149,22 @@ fn parse_lexed(
     let cst = parse::parse(src, &toks, stack)?;
     Ok((toks, cst))
 }
+
+#[cfg(test)]
+mod test_links {
+    use std::{io, path::Path};
+
+    pub(crate) fn directory(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+        #[cfg(unix)]
+        { std::os::unix::fs::symlink(target, link) }
+        #[cfg(windows)]
+        { std::os::windows::fs::symlink_dir(target, link) }
+    }
+
+    pub(crate) fn file(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+        #[cfg(unix)]
+        { std::os::unix::fs::symlink(target, link) }
+        #[cfg(windows)]
+        { std::os::windows::fs::symlink_file(target, link) }
+    }
+}

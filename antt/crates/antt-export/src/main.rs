@@ -438,6 +438,20 @@ fn main() -> ExitCode {
     }
 }
 
+// Report a failure to start the worker thread, with the command's resource-limit status.
+fn thread_start_refused(why: std::io::Error) -> u8 {
+    let gib = antt_terms::STACK_BYTES >> 30;
+    #[cfg(windows)]
+    eprintln!(
+        "antt-export: nothing is written: Windows refused to start the working thread with its {gib} GiB stack reservation: {why}"
+    );
+    #[cfg(not(windows))]
+    eprintln!(
+        "antt-export: nothing is written: raise the address-space limit (ulimit -v): the working \
+         thread reserves {gib} GiB for its stack and cannot be started: {why}"
+    );
+    3
+}
 /// The command proper ([`main`] wraps it).
 fn run() -> ExitCode {
     let words: Option<Vec<String>> = (std::env::args_os().skip(1))
@@ -555,12 +569,50 @@ fn run() -> ExitCode {
         );
         ExitCode::SUCCESS
     });
-    ended.unwrap_or_else(|why| {
-        let gib = antt_terms::STACK_BYTES >> 30;
-        eprintln!(
-            "antt-export: nothing is written: raise the address-space limit (ulimit -v): the working \
-             thread reserves {gib} GiB for its stack and cannot be started: {why}"
-        );
-        ExitCode::from(3)
-    })
+    ended.unwrap_or_else(|why| ExitCode::from(thread_start_refused(why)))
+}
+// These tests exercise resource failures through Rust APIs, without a Unix shell.
+#[cfg(test)]
+mod windows_resource_tests {
+    use super::*;
+    use antt_terms::StackBudget;
+    use antt_terms::syntax::ArenaCapacity;
+
+    #[test]
+    fn a_full_arena_is_reported_without_a_process_memory_limit() {
+        let dir = std::env::temp_dir().join(format!("antt-export-arena-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary directory");
+        let source = dir.join("many.core.antt");
+        let text: String = (0..100_000)
+            .map(|k| format!("d{k} : (x{k} : Type 0) → Type 1\nd{k} = λ x{k}. Type 0\n"))
+            .collect();
+        std::fs::write(&source, text).expect("source written");
+        let files = [source.to_string_lossy().into_owned()];
+        let limits = Limits::on(StackBudget::UNLIMITED)
+            .with_arena(ArenaCapacity::with_nodes(1 << 16));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            of_core_files(&files, limits)
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (status, why) = match result {
+            Ok(Err(failure)) => failure,
+            Ok(Ok(_)) => panic!("the deliberately small arena did not fill"),
+            Err(payload) => match payload.downcast_ref::<antt_terms::store::ResourceLimitExceeded>() {
+                Some(limit) => (3, antt_text::words::for_the_command(limit)),
+                None => std::panic::resume_unwind(payload),
+            },
+        };
+        assert_eq!(status, 3);
+        assert!(why.contains("arena is full"), "{why}");
+    }
+
+    #[test]
+    fn a_worker_thread_start_error_maps_to_resource_limit_status() {
+        let failure = std::thread::Builder::new()
+            .name("antt-export-test".into())
+            .stack_size(usize::MAX)
+            .spawn(|| ())
+            .expect_err("an unrepresentable stack size must be refused");
+        assert_eq!(thread_start_refused(failure), 3);
+    }
 }

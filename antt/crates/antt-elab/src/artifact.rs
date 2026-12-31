@@ -448,10 +448,10 @@ fn build_stamp() -> &'static (String, Option<String>) {
     })
 }
 
-/// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
-/// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
-/// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
-/// there is none to read, and what to do about it.
+/// A stable identity for the running executable. Linux reads the linker-written GNU build id
+/// from `/proc/self/exe`; Windows hashes the exact running PE image with SHA-256. `Err` explains
+/// why the executable could not be identified, in which case cache reuse is disabled.
+#[cfg(not(windows))]
 fn linker_build_id() -> Result<String, String> {
     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
@@ -461,10 +461,44 @@ fn linker_build_id() -> Result<String, String> {
     })
 }
 
+/// Windows does not have ELF notes or /proc/self/exe. Hash the exact PE image that
+/// Windows launched instead. This gives copies of the same executable the same identity,
+/// while any different linked image gets a different SHA-256 identity. Read in bounded
+/// chunks so the hash does not require the executable to fit in memory.
+#[cfg(windows)]
+fn linker_build_id() -> Result<String, String> {
+    use std::io::Read as _;
+
+    let path = std::env::current_exe()
+        .map_err(|e| format!("it cannot find its running executable to identify the build: {e}"))?;
+    let mut exe = std::fs::File::open(&path).map_err(|e| {
+        format!(
+            "it cannot read its running executable {}: {e}",
+            path.display()
+        )
+    })?;
+    let mut hash = antt_bytes::hash::Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let read = exe.read(&mut buffer).map_err(|e| {
+            format!(
+                "it cannot hash its running executable {}: {e}",
+                path.display()
+            )
+        })?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(format!("sha256-{}", hash.finish().to_hex()))
+}
+
 /// The GNU build id of a 64-bit little-endian ELF file, in hex; `None` for any other file, for one
 /// linked without a build id, and for one whose headers do not hold together. It is the note
 /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
 /// the file header, the table of program headers, the segment.
+#[cfg(not(windows))]
 fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
     use std::io::SeekFrom;
     let u16_at =
@@ -519,6 +553,7 @@ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String
 
 /// The build id among `notes`. Each note has the lengths of its name and its contents and its type, four bytes each,
 /// then the name and the contents, each followed by padding up to an offset that is a multiple of `to`.
+#[cfg(not(windows))]
 fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
     const NT_GNU_BUILD_ID: usize = 3;
     let u32_at =
@@ -6405,9 +6440,22 @@ mod header_tests {
         assert_eq!(shows.says("pub y"), crate::records::NAME_FREE);
     }
 
+    /// Windows identifies the exact running PE image with the same portable SHA-256
+    /// implementation used for AnTT artifact content hashes.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_build_id_is_stable_and_identifies_the_running_image() {
+        let first = linker_build_id().expect("the running executable is readable");
+        assert!(first.starts_with("sha256-"), "{first}");
+        assert_eq!(first.len(), 7 + 64, "{first}");
+        assert_eq!(linker_build_id().as_deref(), Ok(first.as_str()));
+        assert!(build_is_identified());
+    }
+
     /// The build id is the contents of the `GNU` note of type 3, wherever among the note segments
     /// and notes it stands and whichever way its segment is padded; a file that has none, or does
     /// not hold together, gives none.
+    #[cfg(not(windows))]
     #[test]
     fn a_build_id_is_read_from_a_note_and_from_nothing_else() {
         type Note<'a> = (&'a [u8], u32, &'a [u8]);

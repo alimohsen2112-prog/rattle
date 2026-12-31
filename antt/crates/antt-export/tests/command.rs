@@ -89,6 +89,7 @@ fn written(dir: &Path, what: &str) {
 /// hard link to an input; a directory; a socket.
 ///
 /// This fails if the command writes to, removes or replaces something of the user's.
+#[cfg(unix)]
 #[test]
 fn nothing_is_replaced_that_the_command_did_not_write() {
     use std::os::unix::fs::symlink;
@@ -212,6 +213,113 @@ fn nothing_is_replaced_that_the_command_did_not_write() {
     std::fs::remove_dir_all(dir).expect("removable");
 }
 
+/// Windows counterpart of the Unix output-protection test. Windows has no Unix domain socket
+/// equivalent in this test, but it must still refuse regular files, directories, hard links,
+/// file symlinks (including dangling links), and directory symlinks without replacing them.
+#[cfg(windows)]
+#[test]
+fn nothing_is_replaced_that_the_command_did_not_write() {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+
+    let dir = directory("in-the-way-windows");
+    type Make = fn(&Path, &Path) -> std::io::Result<()>;
+    let soft: Make = |to, at| symlink_file(to, at);
+    let hard: Make = |to, at| std::fs::hard_link(to, at);
+    let folder: Make = |_, at| std::fs::create_dir(at);
+    let empty: Make = |_, at| std::fs::write(at, "");
+    let alike: Make =
+        |_, at| std::fs::write(at, b"\x13\0\0\0\0\0\0\0other words, and more of them");
+    let short: Make = |_, at| std::fs::write(at, b"\x13\0\0\0\0\0\0\0antt stored items");
+
+    let (status, said) = run(&dir, &["-o", "older", "good"]);
+    assert_eq!(status, 0, "{said}");
+    let older = std::fs::read(dir.join("older")).expect("written");
+
+    for (what, make, to, at) in [
+        ("a file symlink to the input", soft, "good", "out.partial"),
+        ("a hard link to the input", hard, "good", "out.partial"),
+        ("a file symlink to a third file", soft, "third", "out.partial"),
+        ("a dangling file symlink", soft, "nothing", "out.partial"),
+        ("a directory", folder, "", "out.partial"),
+        ("a file symlink to the input", soft, "good", "out"),
+        ("a hard link to the input", hard, "good", "out"),
+        ("a file symlink to a third file", soft, "third", "out"),
+        ("a dangling file symlink", soft, "nothing", "out"),
+        ("a directory", folder, "", "out"),
+        ("a file symlink to an export", soft, "older", "out.partial"),
+        ("a file symlink to an export", soft, "older", "out"),
+        ("an empty file", empty, "", "out.partial"),
+        ("an empty file", empty, "", "out"),
+        ("a file that begins as an export for 8 bytes", alike, "", "out.partial"),
+        ("a file that begins as an export for 8 bytes", alike, "", "out"),
+        ("an export cut short at 25 bytes", short, "", "out.partial"),
+        ("an export cut short at 25 bytes", short, "", "out"),
+    ] {
+        let what = format!("{at}, {what}");
+        make(&dir.join(to), &dir.join(at))
+            .unwrap_or_else(|e| panic!("{what}: could not create test fixture: {e}"));
+        let before = std::fs::symlink_metadata(dir.join(at))
+            .expect("there")
+            .file_type();
+        let (status, said) = run(&dir, &["-o", "out", "good"]);
+        assert_eq!(status, 2, "{what}: {said}");
+        assert!(said.contains(&format!("{at} is there already")), "{what}: {said}");
+        let explained = said.contains("(the export is written there, then moved onto out)");
+        assert_eq!(explained, at == "out.partial", "{what}: {said}");
+        untouched(&dir, &what);
+        assert_eq!(
+            std::fs::read(dir.join("older")).expect("there"),
+            older,
+            "{what}: the export"
+        );
+        let after = std::fs::symlink_metadata(dir.join(at))
+            .expect("still there")
+            .file_type();
+        assert_eq!(before, after, "{what}: it was replaced");
+        assert!(!dir.join("nothing").exists(), "{what}: dangling target was made");
+        if after.is_dir() {
+            std::fs::remove_dir(dir.join(at)).expect("removable");
+        } else {
+            std::fs::remove_file(dir.join(at)).expect("removable");
+        }
+        let other = if at == "out" { "out.partial" } else { "out" };
+        assert!(
+            std::fs::symlink_metadata(dir.join(other)).is_err(),
+            "{what}: {other} was made"
+        );
+    }
+
+    std::fs::write(dir.join("in.partial"), GOOD).expect("writable");
+    std::fs::create_dir(dir.join("sub")).expect("a directory");
+    symlink_dir(&dir, dir.join("here"))
+        .expect("Windows directory symlink creation requires Developer Mode or symlink privilege");
+    let absolute = dir.join("good");
+    for args in [
+        ["-o", "good", "good"],
+        ["-o", "./good", "good"],
+        ["-o", "good", "./good"],
+        ["-o", absolute.to_str().expect("UTF-8"), "good"],
+        ["-o", "sub/../good", "good"],
+        ["-o", "here/good", "good"],
+        ["-o", "in", "in.partial"],
+        ["-o", "third", "good"],
+        ["-o", "third", "refused"],
+        ["-o", "third", "missing"],
+    ] {
+        let (status, said) = run(&dir, &args);
+        assert_eq!(status, 2, "{args:?}: {said}");
+        assert!(said.contains("is there already"), "{args:?}: {said}");
+        untouched(&dir, &format!("{args:?}"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("in.partial")).expect("there"),
+            GOOD
+        );
+        assert!(!dir.join("in").exists(), "{args:?}");
+    }
+    std::fs::remove_dir_all(dir).expect("removable");
+}
+
+
 /// What the command did write it replaces: an older OUT; an OUT.partial that an interrupted run left,
 /// cut short after its first 26 bytes or later.
 ///
@@ -281,6 +389,7 @@ fn the_exit_statuses_are_as_the_page_says() {
 ///
 /// This fails if the command stops sizing its arena as the `antt` command does, or stops catching what
 /// the kernel raises when the arena is full.
+#[cfg(unix)]
 #[test]
 fn a_full_arena_is_said_in_words() {
     let dir = directory("arena");
@@ -313,6 +422,7 @@ fn a_full_arena_is_said_in_words() {
 
 /// Under an address-space limit with no room for the working thread's 1 GiB stack, the command says so and ends with
 /// status 3, and an older OUT stays. (The input is named otherwise under the limit, so that a new OUT would have other bytes.)
+#[cfg(unix)]
 #[test]
 fn no_room_for_the_working_thread_is_said_in_words() {
     let dir = directory("stack");
@@ -437,8 +547,12 @@ fn project(dir: &Path) {
         std::fs::create_dir_all(file.parent().expect("in a directory")).expect("directories");
         tree::write(file, "later : Type 1\nlater = ?\n").expect("writable");
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink(dir.join("outside/Real.antt"), dir.join("p/linked/M.antt"))
         .expect("a link");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(dir.join("outside/Real.antt"), dir.join("p/linked/M.antt"))
+        .expect("Windows file symlink creation requires Developer Mode or symlink privilege");
     // (the helper passes links over)
     std::fs::write(dir.join("p/linked/Lib.antt"), "pub mod M\n").expect("writable");
 }
