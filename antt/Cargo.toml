@@ -29,6 +29,7 @@ publish = false
 # antt-terms reaches libc only through that crate; antt-process-sys (the antt binary's) uses it too, and antt-judge
 # (docs/kernel/judge.md) and antt-values for their own reservations.
 libc = "0.2"
+antt-vm = { path = "crates/antt-vm" }
 # mimalloc: the `antt` binary's global allocator. Never a dependency of antt-terms or of a kernel. Built
 # with `no_thp`: mimalloc does not ask the kernel for transparent huge pages on its arenas, so
 # no antt thread ever runs the kernel's memory compaction to get one

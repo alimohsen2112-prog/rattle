@@ -80,6 +80,7 @@ dependencies = [
  "antt-ide",
  "antt-judge",
  "antt-matches",
+ "antt-process-sys",
  "antt-proved",
  "antt-refiner",
  "antt-tactics",
@@ -120,6 +121,7 @@ dependencies = [
 name = "antt-judge"
 version = "0.0.0"
 dependencies = [
+ "antt-vm",
  "libc",
  "num-bigint",
 ]
@@ -176,6 +178,9 @@ dependencies = [
 [[package]]
 name = "antt-proved-store"
 version = "0.0.0"
+dependencies = [
+ "antt-vm",
+]
 
 [[package]]
 name = "antt-proved-wide"
@@ -234,9 +239,14 @@ name = "antt-values"
 version = "0.0.0"
 dependencies = [
  "antt-judge",
+ "antt-vm",
  "libc",
  "num-bigint",
 ]
+
+[[package]]
+name = "antt-vm"
+version = "0.0.0"
 
 [[package]]
 name = "autocfg"

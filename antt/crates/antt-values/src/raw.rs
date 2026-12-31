@@ -13,19 +13,26 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering::{Relaxed, Release};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use antt_vm::Region;
 
 /// The bytes that the process may map: of address space, or of data if that is less.
 pub fn address_space() -> usize {
-    let most = [libc::RLIMIT_AS, libc::RLIMIT_DATA].map(|of| {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: it writes to `limit` alone.
-        unsafe { libc::getrlimit(of, &mut limit) };
-        limit.rlim_cur as usize
-    });
-    most[0].min(most[1])
+    #[cfg(windows)]
+    { antt_vm::address_space() }
+    #[cfg(unix)]
+    {
+        let most = [libc::RLIMIT_AS, libc::RLIMIT_DATA].map(|of| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: it writes to limit alone.
+            unsafe { libc::getrlimit(of, &mut limit) };
+            limit.rlim_cur as usize
+        });
+        most[0].min(most[1])
+    }
 }
 
 /// Whether the process may map less than 64 TiB.
@@ -54,12 +61,7 @@ mod os {
     pub const AHEAD: Option<i32> = None;
 }
 
-/// Zeroed address space for `len` values of `T`, if there is so much.
-fn reserve<T>(len: usize) -> Option<*mut T> {
-    map(0, len.checked_mul(size_of::<T>())?).map(<*mut u8>::cast)
-}
-
-/// The same in bytes, at the address `at` and nowhere else, unless that is 0.
+#[cfg(unix)]
 fn map(at: usize, bytes: usize) -> Option<*mut u8> {
     let there = if at == 0 { 0 } else { os::THERE };
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | there;
@@ -83,6 +85,33 @@ fn map(at: usize, bytes: usize) -> Option<*mut u8> {
     (p != libc::MAP_FAILED).then_some(p.cast())
 }
 
+#[cfg(windows)]
+type Reservation = Region;
+#[cfg(unix)]
+struct Reservation;
+
+/// Reserve a stable address range and commit its initial prefix.
+#[cfg(windows)]
+fn reserve_region(at: Option<usize>, capacity: usize, committed: usize) -> Option<(*mut u8, Reservation)> {
+    let region = Region::reserve(capacity, at)?;
+    if !region.commit(0, committed) { return None; }
+    let base = region.base();
+    Some((base, region))
+}
+#[cfg(unix)]
+fn reserve_region(at: Option<usize>, _capacity: usize, committed: usize) -> Option<(*mut u8, Reservation)> {
+    Some((map(at.unwrap_or(0), committed)?, Reservation))
+}
+
+#[cfg(windows)]
+fn extend_region(owner: &Reservation, _base: *mut u8, offset: usize, bytes: usize) -> bool {
+    owner.commit(offset, bytes)
+}
+#[cfg(unix)]
+fn extend_region(_owner: &Reservation, base: *mut u8, offset: usize, bytes: usize) -> bool {
+    map(base.addr() + offset, bytes).is_some()
+}
+
 /// What threads write, on cache lines of its own.
 #[derive(Default)]
 #[repr(align(128))]
@@ -103,6 +132,7 @@ pub struct Words {
     /// the words that were asked for in the low part
     asked: Apart<AtomicUsize>,
     growing: Apart<Mutex<()>>,
+    owner: Reservation,
 }
 
 // SAFETY: chunks are disjoint, a place is handed to others only after its run was written, and cells are atomic.
@@ -148,13 +178,25 @@ impl Words {
     /// At most `most` words, a power of two. Unless address space is free, they begin as a few, at an address with
     /// much room behind it, and more are mapped there on need.
     pub fn new(most: usize) -> Words {
-        let fits = |k: u32| Some((most >> k, most >> k, map(0, mapped(most >> k))?));
+        #[cfg(unix)]
+        let fits = |k: u32| {
+            let len = most >> k;
+            let (base, owner) = reserve_region(None, mapped(len), mapped(len))?;
+            Some((len, len, base, owner))
+        };
+        #[cfg(windows)]
+        let fits = |k: u32| {
+            let capacity = most >> k;
+            let len = capacity.min(FEW);
+            let (base, owner) = reserve_region(None, mapped(capacity), mapped(len))?;
+            Some((len, capacity, base, owner))
+        };
         let short = is_short() && most > FEW;
-        let (len, most, base) = (short
-            .then(|| Some((FEW, most, map_few(mapped(FEW))?)))
-            .flatten())
-        .or_else(|| (2 * u32::from(short)..=(most / FEW.min(most)).ilog2()).find_map(fits))
-        .unwrap_or_else(|| limit(Limit::Memory));
+        let small = short.then(|| map_few(mapped(FEW), mapped(most))).flatten()
+            .map(|(base, owner)| (FEW, most, base, owner));
+        let (len, most, base, owner) = small
+            .or_else(|| (2 * u32::from(short)..=(most / FEW.min(most)).ilog2()).find_map(fits))
+            .unwrap_or_else(|| limit(Limit::Memory));
         let low = (len / 4).min(1 << 26);
         Words {
             base: base.cast(),
@@ -164,6 +206,7 @@ impl Words {
             next: Apart([AtomicUsize::new(low), AtomicUsize::new(8)]),
             asked: Apart::default(),
             growing: Apart::default(),
+            owner,
         }
     }
 
@@ -172,8 +215,7 @@ impl Words {
         let _alone = self.growing.0.lock();
         let (len, wider) = (self.mask.load(Relaxed) + 1, end.next_power_of_two());
         if len < wider {
-            let from = self.base.addr() + mapped(len);
-            if wider > self.most || map(from, mapped(wider) - mapped(len)).is_none() {
+            if wider > self.most || !extend_region(&self.owner, self.base.cast(), mapped(len), mapped(wider) - mapped(len)) {
                 return false;
             }
             self.mask.store(wider - 1, Release);
@@ -278,20 +320,24 @@ impl Words {
 
 impl Drop for Words {
     fn drop(&mut self) {
-        // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.base.cast(), mapped(self.mask() + 1)) };
+        #[cfg(unix)]
+        {
+            // SAFETY: the mapping is this value's own, and no borrow of it is left.
+            unsafe { libc::munmap(self.base.cast(), mapped(self.mask() + 1)) };
+        }
+        // On Windows, owner releases the complete reservation after this method returns.
     }
 }
 
-/// An address with much room behind it, at which so many bytes are mapped, if address space is not free.
-fn map_few(bytes: usize) -> Option<*mut u8> {
+/// An address with much room behind it, at which the initial prefix is committed.
+fn map_few(initial: usize, capacity: usize) -> Option<(*mut u8, Reservation)> {
     let first = (stack_address() >> 20) * 61;
-    let few = |k: usize| map(roomy(first + k)?, bytes);
+    let few = |k: usize| reserve_region(Some(roomy(first + k)?), capacity, initial);
     is_short().then(|| (0..2048).find_map(few))?
 }
 
 /// Words for one thread at a time, zero at first; a power of two of them, and how many they may come to.
-pub struct Cells(*mut Cell<u64>, Cell<usize>, usize);
+pub struct Cells(*mut Cell<u64>, Cell<usize>, usize, Reservation);
 
 // SAFETY: it owns its mapping, and a `Room` cannot leave the thread that borrows it.
 unsafe impl Send for Cells {}
@@ -304,8 +350,13 @@ impl Cells {
     /// All at once where address space is free; else a few, and more on need.
     pub fn new(few: usize, most: usize) -> Option<Cells> {
         assert!(few.is_power_of_two() && most.is_power_of_two() && most as u64 <= 1 << 32);
-        let some = map_few(8 * few).map(|base| Cells(base.cast(), few.into(), most));
-        let all = |len| reserve(len).map(|base| Cells(base, len.into(), len));
+        #[cfg(unix)]
+        let some = map_few(8 * few, 8 * most).map(|(base, owner)| Cells(base.cast(), few.into(), most, owner));
+        #[cfg(windows)]
+        let some = reserve_region(None, 8 * most, 8 * few)
+            .map(|(base, owner)| Cells(base.cast(), few.into(), most, owner));
+        let all = |len: usize| reserve_region(None, 8 * len, 8 * len)
+            .map(|(base, owner)| Cells(base.cast(), len.into(), len, owner));
         some.or_else(|| all(most)).or_else(|| all(few))
     }
 
@@ -318,7 +369,9 @@ impl Cells {
     pub fn wider(&self, need: usize) -> Option<Room<'_>> {
         let (len, wider) = (self.1.get(), need.next_power_of_two());
         if len < wider {
-            (wider <= self.2).then(|| map(self.0.addr() + 8 * len, 8 * (wider - len)))??;
+            if wider > self.2 || !extend_region(&self.3, self.0.cast(), 8 * len, 8 * (wider - len)) {
+                return None;
+            }
             self.1.set(wider);
         }
         Some(self.room())
@@ -340,6 +393,9 @@ impl<'h> Room<'h> {
 
 /// The whole pages between two addresses.
 fn pages(from: usize, to: usize) -> Range<usize> {
+    #[cfg(windows)]
+    let page = antt_vm::page_size();
+    #[cfg(unix)]
     // SAFETY: it reads a number.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     from.next_multiple_of(page).min(to)..(to / page * page).max(from.next_multiple_of(page).min(to))
@@ -348,19 +404,33 @@ fn pages(from: usize, to: usize) -> Range<usize> {
 /// Whether these pages of the memory to which `among` points were given back. On Linux they then read as zero; elsewhere only if they
 /// were zero before.
 fn give_back<T>(among: *const T, pages: Range<usize>) -> bool {
-    let (from, how) = (
-        among.with_addr(pages.start).cast_mut().cast(),
-        os::ZEROED.unwrap_or(libc::MADV_FREE),
-    );
-    // SAFETY: each caller names memory that it alone holds and may set to zero.
-    pages.is_empty() || unsafe { libc::madvise(from, pages.len(), how) } == 0
+    let from = among.with_addr(pages.start).cast_mut().cast::<u8>();
+    #[cfg(windows)]
+    {
+        if !pages.is_empty() {
+            // Keep the reservation committed: Words can immediately reuse these
+            // pages without a separate recommit call. Zeroing preserves that contract.
+            // SAFETY: callers give back an exclusively owned, page-aligned range.
+            unsafe { from.write_bytes(0, pages.len()) };
+        }
+        true
+    }
+    #[cfg(unix)]
+    {
+        let how = os::ZEROED.unwrap_or(libc::MADV_FREE);
+        // SAFETY: each caller names memory that it alone holds and may set to zero.
+        pages.is_empty() || unsafe { libc::madvise(from.cast(), pages.len(), how) } == 0
+    }
 }
 
 /// Asks for the pages at once, which are about to be written. (An older system refuses, and nothing is lost.)
 pub fn commit(words: &[Cell<u64>]) {
     let all = words.as_ptr_range();
     let whole = pages(all.start.addr(), all.end.addr());
-    let from: *mut libc::c_void = all.start.with_addr(whole.start).cast_mut().cast();
+    let from: *mut u8 = all.start.with_addr(whole.start).cast_mut().cast();
+    #[cfg(windows)]
+    { let _ = antt_vm::commit_at(from.cast(), whole.len()); }
+    #[cfg(unix)]
     if let Some(how) = os::AHEAD {
         // SAFETY: it changes no content.
         unsafe { libc::madvise(from, whole.len(), how) };
@@ -391,13 +461,16 @@ pub fn release(words: &[Cell<u64>]) {
 
 impl Drop for Cells {
     fn drop(&mut self) {
-        // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.0.cast(), self.1.get() * 8) };
+        #[cfg(unix)]
+        {
+            // SAFETY: the mapping is this value's own, and no borrow of it is left.
+            unsafe { libc::munmap(self.0.cast(), self.1.get() * 8) };
+        }
     }
 }
 
 /// A zeroed table whose pages are committed as they are touched.
-pub struct Table<T>(*mut T, usize);
+pub struct Table<T>(*mut T, usize, Reservation);
 
 // SAFETY: it holds atomics.
 unsafe impl<T: Atomic> Sync for Table<T> {}
@@ -411,7 +484,8 @@ pub unsafe trait Atomic {}
 unsafe impl Atomic for AtomicU64 {}
 
 pub fn zeroed<T: Atomic>(len: usize) -> Option<Table<T>> {
-    reserve(len).map(|base| Table(base, len))
+    let bytes = len.checked_mul(size_of::<T>())?;
+    reserve_region(None, bytes, bytes).map(|(base, owner)| Table(base.cast(), len, owner))
 }
 
 impl<T: Atomic> std::ops::Deref for Table<T> {
@@ -425,8 +499,12 @@ impl<T: Atomic> std::ops::Deref for Table<T> {
 
 impl<T> Drop for Table<T> {
     fn drop(&mut self) {
-        // SAFETY: the mapping is this value's own, and no borrow of it is left.
-        unsafe { libc::munmap(self.0.cast(), self.1 * size_of::<T>()) };
+        let _ = &self.2;
+        #[cfg(unix)]
+        {
+            // SAFETY: the mapping is this value's own, and no borrow of it is left.
+            unsafe { libc::munmap(self.0.cast(), self.1 * size_of::<T>()) };
+        }
     }
 }
 
