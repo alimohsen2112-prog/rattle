@@ -34,16 +34,16 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           checks = {
-              "crates/antt-values/src/raw.rs": 1,
-              "kernels/judge/src/raw.rs": 1,
+              "crates/antt-values/src/raw.rs",
+              "kernels/judge/src/raw.rs",
           }
-          for name, expected in checks.items():
+          for name in checks:
               text = Path(name).read_text()
-              fixed = text.count("libc::madvise(from.cast::<libc::c_void>(), whole.len(), how)")
-              broken = text.count("libc::madvise(from, whole.len(), how)")
-              if fixed != expected or broken:
-                  raise SystemExit(f"{name}: expected {expected} committed fix(es), found fixed={fixed}, uncorrected={broken}")
-              print(f"Verified committed source correction: {name}")
+              typed = text.count("let from: *mut libc::c_void = all.start.with_addr(whole.start).cast_mut().cast();")
+              call = text.count("libc::madvise(from, whole.len(), how)")
+              if typed != 1 or call != 1:
+                  raise SystemExit(f"{name}: expected one explicitly typed pointer and one madvise call; found typed={typed}, call={call}")
+              print(f"Verified explicit c_void pointer type: {name}")
           PY
       - name: Build Linux CLI
         working-directory: ${{ runner.temp }}/source/antt
