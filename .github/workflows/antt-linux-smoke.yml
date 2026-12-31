@@ -21,6 +21,19 @@ jobs:
           unzip -q source.zip -d source
       - name: Install pinned Rust
         run: rustup toolchain install nightly-2026-08-15 --profile minimal
+      - name: Correct Linux libc argument type for this build
+        working-directory: ${{ runner.temp }}/source/antt
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("crates/antt-values/src/raw.rs")
+          text = p.read_text()
+          old = "libc::madvise(from, whole.len(), how)"
+          new = "libc::madvise(from.cast(), whole.len(), how)"
+          if text.count(old) != 1:
+              raise SystemExit("Expected exactly one compiler-reported call")
+          p.write_text(text.replace(old, new, 1))
+          PY
       - name: Build Linux CLI
         working-directory: ${{ runner.temp }}/source/antt
         run: cargo +nightly-2026-08-15 build --locked -p antt --bin antt -j 1
