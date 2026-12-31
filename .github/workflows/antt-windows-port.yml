@@ -32,7 +32,13 @@ jobs:
 
           source = Path("antt")
           target = Path("${{ runner.temp }}/antt-source")
-          shutil.copytree(source, target)
+          # The external mathlib corpus is not part of the CLI build or report regression fixtures.
+          # It contains a source module named Con.antt, which cannot exist on Windows.
+          shutil.copytree(
+              source,
+              target,
+              ignore=lambda directory, names: {"mathlib"} if Path(directory) == source else set(),
+          )
           reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
           for path in sorted(target.rglob("*"), key=lambda p: len(p.parts), reverse=True):
               if not path.is_file():
