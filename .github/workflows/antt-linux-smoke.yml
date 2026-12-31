@@ -22,29 +22,34 @@ jobs:
       - name: Install pinned Rust
         run: rustup toolchain install nightly-2026-08-15 --profile minimal
       # Source declarations are explicitly typed as *mut libc::c_void in the committed AnTT files.
-      - name: Overlay committed AnTT Linux source corrections
+      - name: Verify pinned archive source API and pointer types
         working-directory: ${{ runner.temp }}/source/antt
-        env:
-          GH_REPOSITORY: ${{ github.repository }}
-          GH_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          base="https://raw.githubusercontent.com/$GH_REPOSITORY/$GH_COMMIT/antt"
-          curl --fail --location --retry 3 "$base/crates/antt-values/src/raw.rs" -o crates/antt-values/src/raw.rs
-          curl --fail --location --retry 3 "$base/kernels/judge/src/raw.rs" -o kernels/judge/src/raw.rs
           python3 - <<'PY'
           from pathlib import Path
           checks = {
-              "crates/antt-values/src/raw.rs",
-              "kernels/judge/src/raw.rs",
+              "crates/antt-values/src/raw.rs": {
+                  "typed": "let from: *mut u8 = all.start.with_addr(whole.start).cast_mut().cast();",
+                  "call": "libc::madvise(from, whole.len(), how)",
+              },
+              "kernels/judge/src/raw.rs": {
+                  "typed": "let from: *mut u8 = all.start.with_addr(whole.start).cast_mut().cast();",
+                  "call": "libc::madvise(from, whole.len(), how)",
+              },
           }
-          for name in checks:
+          for name, expected in checks.items():
               text = Path(name).read_text()
-              typed = text.count("let from: *mut libc::c_void = all.start.with_addr(whole.start).cast_mut().cast();")
-              call = text.count("libc::madvise(from, whole.len(), how)")
-              if typed != 1 or call != 1:
-                  raise SystemExit(f"{name}: expected one explicitly typed pointer and one madvise call; found typed={typed}, call={call}")
-              print(f"Verified explicit c_void pointer type: {name}")
+              for key, needle in expected.items():
+                  count = text.count(needle)
+                  if count != 1:
+                      raise SystemExit(f"{name}: expected one {key} marker, found {count}")
+              print(f"Verified pinned archive pointer typing: {name}")
+          judge_raw = Path("kernels/judge/src/raw.rs").read_text()
+          for method in ("pub fn len(self) -> usize", "pub fn slice(", "pub fn range("):
+              if method not in judge_raw:
+                  raise SystemExit(f"pinned archive Room API mismatch: missing {method}")
+          print("Verified pinned archive Room len/slice/range API; no cross-revision source overlay")
           PY
       - name: Build Linux CLI
         working-directory: ${{ runner.temp }}/source/antt
