@@ -13,65 +13,90 @@ permissions:
   contents: read
 
 jobs:
-  windows-build-and-report-tests:
-    runs-on: windows-2025
-    timeout-minutes: 180
-    env:
-      CARGO_BUILD_JOBS: 1
-      CARGO_TARGET_DIR: ${{ github.workspace }}/antt-target
-      RUST_BACKTRACE: 1
+  prepare-windows-safe-source:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout exact source commit with Windows-safe sparse path
+      - name: Checkout exact source commit
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: |
-            /antt/
-            !/antt/crates/antt-refiner/src/con.rs
-          sparse-checkout-cone-mode: false
 
-      - name: Verify source identity and materialize reserved filename safely
+      - name: Prepare Windows-safe source snapshot
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+
+          source = Path("antt")
+          target = Path("${{ runner.temp }}/antt-source")
+          shutil.copytree(source, target)
+          reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+          for path in sorted(target.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+              if not path.is_file():
+                  continue
+              if path.stem.upper() not in reserved:
+                  continue
+              if path.suffix.lower() != ".rs":
+                  raise SystemExit(f"Unsupported Windows-reserved source path: {path}")
+              module = path.stem
+              safe_name = f"{module}_windows{path.suffix}"
+              lib = path.parent / "lib.rs"
+              text = lib.read_text(encoding="utf-8")
+              declaration = f"mod {module};"
+              if text.count(declaration) != 1:
+                  raise SystemExit(f"Expected one {declaration!r} declaration in {lib}")
+              lib.write_text(
+                  text.replace(declaration, f'#[path = "{safe_name}"]\\n{declaration}'),
+                  encoding="utf-8",
+                  newline="",
+              )
+              path.rename(path.with_name(safe_name))
+              print(f"Renamed reserved path for Windows: {path} -> {safe_name}")
+          for path in target.rglob("*"):
+              if path.name.split(".")[0].upper() in reserved:
+                  raise SystemExit(f"Windows-reserved path remains: {path}")
+          (target / "SOURCE_COMMIT.txt").write_text("${{ github.sha }}\\n", encoding="ascii")
+          print(f"Prepared exact source commit ${{ github.sha }}")
+          PY
+
+      - name: Upload Windows-safe exact source
+        uses: actions/upload-artifact@v4
+        with:
+          name: antt-source-${{ github.sha }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/antt-source/**
+
+  windows-build-and-report-tests:
+    needs: prepare-windows-safe-source
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: 1
+      CARGO_TARGET_DIR: ${{ runner.temp }}/antt-target
+      RUST_BACKTRACE: 1
+    steps:
+      - name: Download exact Windows-safe source
+        uses: actions/download-artifact@v4
+        with:
+          name: antt-source-${{ github.sha }}
+          path: ${{ runner.temp }}/antt
+
+      - name: Verify source identity and runner capacity
         shell: pwsh
         run: |
-          $workspace = $env:GITHUB_WORKSPACE
-          $actualCommit = (git -C $workspace rev-parse HEAD).Trim()
-          if ($actualCommit -ne $env:GITHUB_SHA) {
-            throw "Checkout commit $actualCommit does not match workflow commit $env:GITHUB_SHA."
+          $source = Join-Path $env:RUNNER_TEMP "antt"
+          $sourceCommit = (Get-Content -Raw (Join-Path $source "SOURCE_COMMIT.txt")).Trim()
+          if ($sourceCommit -ne $env:GITHUB_SHA) {
+            throw "Prepared source commit $sourceCommit does not match workflow commit $env:GITHUB_SHA."
           }
-          $source = Join-Path $workspace "antt"
           if (!(Test-Path (Join-Path $source "Cargo.toml")) -or !(Test-Path (Join-Path $source "Cargo.lock"))) {
-            throw "The exact checkout does not contain the AnTT workspace and lockfile."
+            throw "Prepared source does not contain the AnTT workspace and lockfile."
           }
-
-          # CON is a reserved Windows device name. Preserve the exact tracked source bytes,
-          # but materialize the module under a Windows-safe filename in the temporary build tree.
-          $refiner = Join-Path $source "crates\antt-refiner\src"
-          $moduleFile = Join-Path $refiner "con.rs"
-          $safeModuleFile = Join-Path $refiner "con_windows.rs"
-          $libFile = Join-Path $refiner "lib.rs"
-          $trackedPath = "antt/crates/antt-refiner/src/con.rs"
-          $expectedBlob = (git -C $workspace rev-parse ($env:GITHUB_SHA + ":" + $trackedPath)).Trim()
-          $rawUrl = "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/$trackedPath"
-          Invoke-WebRequest -Uri $rawUrl -OutFile $safeModuleFile
-          $actualBlob = (git -C $workspace hash-object $safeModuleFile).Trim()
-          if ($actualBlob -ne $expectedBlob) {
-            throw "Windows-safe module copy does not match the exact committed Git blob."
-          }
-          if (Test-Path $moduleFile) {
-            throw "Reserved source path unexpectedly exists after sparse checkout."
-          }
-          $libContent = [System.IO.File]::ReadAllText($libFile)
-          if (($libContent | Select-String -Pattern '(?m)^mod con;$' -AllMatches).Matches.Count -ne 1) {
-            throw "Expected exactly one private con module declaration."
-          }
-          $replacement = '#[path = "con_windows.rs"]' + [Environment]::NewLine + 'mod con;'
-          $libContent = $libContent.Replace("mod con;", $replacement)
-          [System.IO.File]::WriteAllText($libFile, $libContent, [System.Text.UTF8Encoding]::new($false))
           New-Item -ItemType Directory -Force -Path (Join-Path $source "ci-logs") | Out-Null
-          Write-Host "Verified exact source commit $actualCommit and reserved-name blob $actualBlob."
-
+          Write-Host "Verified exact AnTT source commit $sourceCommit."
           $os = Get-CimInstance Win32_OperatingSystem
           $totalGiB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
           $freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
@@ -89,7 +114,7 @@ jobs:
       - name: Build the current AnTT CLI
         shell: pwsh
         run: |
-          Set-Location (Join-Path $env:GITHUB_WORKSPACE "antt")
+          Set-Location (Join-Path $env:RUNNER_TEMP "antt")
           cargo build --locked -p antt --bin antt 2>&1 | Tee-Object -FilePath "ci-logs\build.log"
           if ($LASTEXITCODE -ne 0) { throw "AnTT CLI build failed with exit code $LASTEXITCODE." }
           & (Join-Path $env:CARGO_TARGET_DIR "debug\antt.exe") --version 2>&1 | Tee-Object -FilePath "ci-logs\version.log"
@@ -100,7 +125,7 @@ jobs:
       - name: Run only the seven outstanding report regressions, serially
         shell: pwsh
         run: |
-          Set-Location (Join-Path $env:GITHUB_WORKSPACE "antt")
+          Set-Location (Join-Path $env:RUNNER_TEMP "antt")
           $tests = @(
             "a_guess_costs_no_record_and_a_probe_tells_none",
             "a_report_carries_an_imported_modules_diagnostics",
@@ -136,6 +161,6 @@ jobs:
           name: antt-windows-validation-${{ github.sha }}
           if-no-files-found: warn
           path: |
-            ${{ github.workspace }}/antt-target/debug/antt.exe
-            ${{ github.workspace }}/antt-target/debug/deps/antt_report-*.exe
-            ${{ github.workspace }}/antt/ci-logs/**
+            ${{ runner.temp }}/antt-target/debug/antt.exe
+            ${{ runner.temp }}/antt-target/debug/deps/antt_report-*.exe
+            ${{ runner.temp }}/antt/ci-logs/**
