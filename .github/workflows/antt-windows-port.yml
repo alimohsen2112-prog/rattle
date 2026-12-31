@@ -49,7 +49,7 @@ jobs:
               if text.count(declaration) != 1:
                   raise SystemExit(f"Expected one {declaration!r} declaration in {lib}")
               lib.write_text(
-                  text.replace(declaration, f'#[path = "{safe_name}"]\\n{declaration}'),
+                  text.replace(declaration, f'#[path = "{safe_name}"]' + chr(10) + declaration),
                   encoding="utf-8",
                   newline="",
               )
@@ -58,7 +58,7 @@ jobs:
           for path in target.rglob("*"):
               if path.name.split(".")[0].upper() in reserved:
                   raise SystemExit(f"Windows-reserved path remains: {path}")
-          (target / "SOURCE_COMMIT.txt").write_text("${{ github.sha }}\\n", encoding="ascii")
+          (target / "SOURCE_COMMIT.txt").write_text("${{ github.sha }}", encoding="ascii")
           print(f"Prepared exact source commit ${{ github.sha }}")
           PY
 
