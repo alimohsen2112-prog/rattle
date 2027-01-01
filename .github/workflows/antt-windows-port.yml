@@ -106,7 +106,7 @@ fn linker_build_id() -> Result<String, String> {
     Ok(format!("pe-sha256-{}", hash.finish().to_hex()))
 }
 '''
-          source_text = source_text.replace(marker, windows_identity + "\\n" + marker, 1)
+          source_text = source_text.replace(marker, windows_identity + "\n" + marker, 1)
           artifact.write_text(source_text, encoding="utf-8", newline="")
           print("Applied isolated Windows PE SHA-256 cache identity compatibility.")
           (target / "SOURCE_COMMIT.txt").write_text("${{ github.sha }}", encoding="ascii")
@@ -181,7 +181,7 @@ fn linker_build_id() -> Result<String, String> {
           Write-Host $version
           if ($version -notmatch 'bid-pe-sha256-[0-9a-f]{64}') { throw 'Windows executable identity is not a PE SHA-256 digest.' }
 
-      - name: Run all 18 Windows-compatible report regressions, serially
+      - name: Run all 19 Windows-compatible report regressions, serially
         shell: pwsh
         run: |
           Set-Location (Join-Path $env:RUNNER_TEMP "antt")
@@ -249,4 +249,4 @@ fn linker_build_id() -> Result<String, String> {
           $results = @(Get-Content -Raw $manifest | ConvertFrom-Json)
           $passed = @($results | Where-Object { $_.exit_code -eq 0 }).Count
           if ($results.Count -ne 19 -or $passed -ne 19) { throw "Final gate failed: $passed / $($results.Count) report tests passed." }
-          Write-Host "FINAL ACCEPTANCE: source identity + Windows startup + PE cache identity + 18/18 report tests + executable artifact."
+          Write-Host "FINAL ACCEPTANCE: source identity + Windows startup + PE cache identity + 19/19 report tests + executable artifact."
