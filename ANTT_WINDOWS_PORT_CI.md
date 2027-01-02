@@ -43,4 +43,4 @@ At the time of this update, no GitHub Actions run has been found for commit
 
 ## Branch safety
 
-The Windows-port work remains on `windows-port-antt-ci-batched`. This branch is 23 commits ahead of `main` and contains substantive AnTT source changes as well as the workflow. Do not merge the branch wholesale as a workflow-only change. Review the AnTT source changes and CI evidence before proposing integration into `main`.
+The Windows-port work remains on `windows-port-antt-ci-batched`. This branch is 24 commits ahead of `main` and contains substantive AnTT source changes as well as the workflow. Do not merge the branch wholesale as a workflow-only change. Review the AnTT source changes and CI evidence before proposing integration into `main`.
