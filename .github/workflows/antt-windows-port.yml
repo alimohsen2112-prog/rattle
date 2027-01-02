@@ -1,3 +1,4 @@
+# Re-trigger final Windows acceptance gate after the validation host reconnects.
 name: AnTT Windows port validation
 
 on:
