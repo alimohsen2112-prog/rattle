@@ -1,3 +1,4 @@
+# CI trigger: run the Windows acceptance gate while the local validation host is unavailable.
 # Re-trigger final Windows acceptance gate after the validation host reconnects.
 name: AnTT Windows port validation
 
